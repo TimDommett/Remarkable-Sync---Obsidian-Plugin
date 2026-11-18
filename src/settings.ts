@@ -10,6 +10,7 @@ export interface RemarkableSyncSettings {
 	lastSyncTime: string;
 	isAuthenticated: boolean;
 	writeSyncLog: boolean;
+	openLinksInBrowser: boolean;
 }
 
 export const DEFAULT_SETTINGS: RemarkableSyncSettings = {
@@ -20,6 +21,7 @@ export const DEFAULT_SETTINGS: RemarkableSyncSettings = {
 	lastSyncTime: "",
 	isAuthenticated: false,
 	writeSyncLog: true,
+	openLinksInBrowser: true,
 };
 
 /**
@@ -54,6 +56,7 @@ export class RemarkableSyncSettingTab extends PluginSettingTab {
 					{ name: "Connection status", render: (s) => this.buildConnectionStatus(s) },
 					{ name: "One-time code", render: (s) => this.buildOneTimeCode(s) },
 					{ name: "Get a one-time code", render: (s) => this.buildOneTimeCodeLink(s) },
+					{ name: "Open links in your default browser", render: (s) => this.buildOpenLinksInBrowser(s) },
 				],
 			},
 			{
@@ -107,11 +110,8 @@ export class RemarkableSyncSettingTab extends PluginSettingTab {
 		new Setting(containerEl).setName("Authentication").setHeading();
 		this.buildConnectionStatus(new Setting(containerEl));
 		this.buildOneTimeCode(new Setting(containerEl));
-		const linkEl = containerEl.createEl("p");
-		linkEl.createEl("a", {
-			text: "Get your one-time code here",
-			href: AUTH_URL,
-		});
+		this.buildOneTimeCodeLink(new Setting(containerEl));
+		this.buildOpenLinksInBrowser(new Setting(containerEl));
 
 		// --- Sync ---
 		new Setting(containerEl).setName("Sync").setHeading();
@@ -224,11 +224,51 @@ export class RemarkableSyncSettingTab extends PluginSettingTab {
 	}
 
 	private buildOneTimeCodeLink(setting: Setting): void {
-		setting.setName("Get a one-time code").setDesc(
-			createFragment((frag) => {
-				frag.createEl("a", { text: "Get your one-time code here", href: AUTH_URL });
-			})
-		);
+		setting
+			.setName("Get a one-time code")
+			.setDesc(
+				createFragment((frag) => {
+					this.openLinkInBrowserWhenSet(
+						frag.createEl("a", { text: "Get your one-time code here", href: AUTH_URL })
+					);
+				})
+			)
+			.addButton((btn) =>
+				btn.setButtonText("Copy link").onClick(async () => {
+					try {
+						await navigator.clipboard.writeText(AUTH_URL);
+						new Notice("Link copied.");
+					} catch {
+						new Notice(`Couldn't copy the link. It's ${AUTH_URL}`);
+					}
+				})
+			);
+	}
+
+	private buildOpenLinksInBrowser(setting: Setting): void {
+		setting
+			.setName("Open links in your default browser")
+			.setDesc("Open links from these settings in your default browser instead of Obsidian's web viewer.")
+			.addToggle((toggle) =>
+				toggle
+					.setValue(this.plugin.settings.openLinksInBrowser)
+					.onChange(async (value) => {
+						this.plugin.settings.openLinksInBrowser = value;
+						await this.plugin.saveSettings();
+					})
+			);
+	}
+
+	// With the web viewer core plugin on, Obsidian opens link clicks inside the
+	// app, where the reMarkable sign-in page doesn't work well. While the setting
+	// above is on, open the link the way Obsidian's own "Open in default browser"
+	// action does: the "_external" target skips the web viewer.
+	private openLinkInBrowserWhenSet(linkEl: HTMLAnchorElement): void {
+		linkEl.addEventListener("click", (evt) => {
+			if (!this.plugin.settings.openLinksInBrowser) return;
+			evt.preventDefault();
+			linkEl.win.open(linkEl.href, "_external");
+		});
 	}
 
 	// --- Sync rows ---
@@ -382,6 +422,7 @@ export class RemarkableSyncSettingTab extends PluginSettingTab {
 			href: "https://buymeacoffee.com/keystone.studios",
 		});
 		donateLink.setAttr("target", "_blank");
+		this.openLinkInBrowserWhenSet(donateLink);
 		donateLink.createEl("img", {
 			cls: "remarkable-sync-donate-img",
 			attr: {

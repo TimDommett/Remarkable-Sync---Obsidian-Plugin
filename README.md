@@ -55,7 +55,7 @@ Ballpoint, Fineliner, Marker, Pencil, Mechanical Pencil, Calligraphy Pen, Paintb
 
 ## Authentication
 
-1. Go to https://my.remarkable.com/device/desktop/connect to get a one-time code
+1. Get a one-time code at https://my.remarkable.com/device/desktop/connect. The plugin settings link to it too, with a **Copy link** button.
 2. Enter the code in the plugin settings (Obsidian Settings > reMarkable Sync)
 3. Auth tokens are stored locally, outside your vault's files (see "Privacy & data" above)
 
@@ -74,6 +74,7 @@ Ballpoint, Fineliner, Marker, Pencil, Mechanical Pencil, Calligraphy Pen, Paintb
 | Sync folder | `reMarkable/` | Subfolder in your vault for synced documents |
 | Excluded folders | (none) | Comma-separated reMarkable folders (and their subfolders) to skip, e.g. `Archive, Work/Old` |
 | Auto-sync interval | Manual only | Every 5, 15, 30 or 60 minutes, or daily. Timed from the last sync, so a daily sync still runs if Obsidian was closed when it fell due |
+| Open links in your default browser | On | Opens the one-time code page in your default browser instead of Obsidian's web viewer |
 
 ## Development
 
