@@ -127,6 +127,7 @@ export interface SyncOptions {
 	folderFilter?: string;
 	/** reMarkable folder paths whose documents (including subfolders) are skipped. */
 	excludedFolders?: string[];
+	/** Re-download, re-render and rewrite every document, even unchanged ones. */
 	force?: boolean;
 	dryRun?: boolean;
 	subfolder?: string;
@@ -265,7 +266,7 @@ export class SyncManager {
 			}
 
 			try {
-				await this.syncDocument(client, doc, docPath, progress);
+				await this.syncDocument(client, doc, docPath, progress, opts.force ?? false);
 				results.synced.push(docPath);
 				progress(`[OK] Synced: ${docPath}`);
 			} catch (e) {
@@ -341,7 +342,8 @@ export class SyncManager {
 		client: RemarkableCloudClient,
 		doc: DocumentMetadata,
 		docPath: string,
-		progress: ProgressCallback
+		progress: ProgressCallback,
+		force: boolean
 	): Promise<void> {
 		progress(`Downloading: ${docPath}...`);
 		const zipData = await client.downloadDocument(doc.id);
@@ -362,8 +364,10 @@ export class SyncManager {
 		const previous = this.state.syncedDocs[doc.id];
 
 		// Metadata-only changes re-render the same bytes; skip the write to spare
-		// vault watchers (Obsidian Sync, backups) a spurious mtime bump.
+		// vault watchers (Obsidian Sync, backups) a spurious mtime bump. A forced
+		// full re-sync replaces every file regardless.
 		const unchanged =
+			!force &&
 			previous?.hash === hash &&
 			previous?.path === relativePath &&
 			(await this.fileOps.exists(outputPath));

@@ -258,7 +258,7 @@ export default class RemarkableSyncPlugin extends Plugin {
 		this.isSyncing = true;
 		this.setRibbonSpinning(true);
 		this.updateStatusBar("syncing...");
-		new Notice("reMarkable: Starting sync...");
+		new Notice(force ? "reMarkable: Re-syncing all documents..." : "reMarkable: Starting sync...");
 
 		try {
 			// Write through the vault adapter using vault-relative paths (empty

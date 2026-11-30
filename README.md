@@ -64,6 +64,7 @@ Ballpoint, Fineliner, Marker, Pencil, Mechanical Pencil, Calligraphy Pen, Paintb
 - Click the tablet icon in the Obsidian ribbon to sync
 - Or use the command palette: **reMarkable Sync: Sync now**
 - Documents are saved as PDFs in your configured vault subfolder
+- After a plugin update that improves rendering, use **Re-sync everything** in settings (or **Force re-sync all documents** in the command palette) to replace every PDF
 - Enable auto-sync in settings for hands-free operation
 
 ## Configuration

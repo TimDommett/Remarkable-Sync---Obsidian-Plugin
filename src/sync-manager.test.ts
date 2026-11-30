@@ -311,6 +311,27 @@ test("a re-render that produces identical bytes skips the vault write", async ()
 	assert.equal(binaryWrites.length, 1, "identical PDF must not be rewritten");
 });
 
+test("a forced re-sync re-downloads unchanged documents and replaces their PDFs", async () => {
+	const { ops, binaryWrites } = memoryFileOps();
+	const manager = new SyncManager("/vault", "reMarkable", ops, new SyncState());
+	const client = successClient([doc("doc-1", "Notes", 1, "hash-1")]);
+
+	await manager.sync(client, { writeLog: false });
+	assert.equal(binaryWrites.length, 1);
+
+	// Nothing changed on the reMarkable: a normal sync skips the document...
+	const normal = await manager.sync(client, { writeLog: false });
+	assert.equal(normal.skipped.length, 1);
+	assert.equal(binaryWrites.length, 1);
+
+	// ...while "Re-sync everything" re-renders it and writes the PDF again, so
+	// files made by an older version of the plugin get replaced.
+	const forced = await manager.sync(client, { writeLog: false, force: true });
+	assert.equal(forced.synced.length, 1);
+	assert.equal(forced.skipped.length, 0);
+	assert.equal(binaryWrites.length, 2, "forced re-sync must rewrite the PDF");
+});
+
 test("a renamed document moves its PDF instead of leaving a duplicate", async () => {
 	const { ops, files } = memoryFileOps();
 	const manager = new SyncManager("/vault", "reMarkable", ops, new SyncState());

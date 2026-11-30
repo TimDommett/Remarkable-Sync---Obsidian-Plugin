@@ -35,9 +35,10 @@ export const DEFAULT_SETTINGS: RemarkableSyncSettings = {
 export class RemarkableSyncSettingTab extends PluginSettingTab {
 	plugin: RemarkableSyncPlugin;
 
-	// Rows refreshed in place when the connection status changes.
+	// Rows refreshed in place when the connection status or last sync changes.
 	private statusSetting: Setting | null = null;
 	private authCodeSetting: Setting | null = null;
+	private lastSyncSetting: Setting | null = null;
 
 	constructor(app: App, plugin: RemarkableSyncPlugin) {
 		super(app, plugin);
@@ -63,6 +64,7 @@ export class RemarkableSyncSettingTab extends PluginSettingTab {
 					{ name: "Folder filter", render: (s) => this.buildFolderFilter(s) },
 					{ name: "Excluded folders", render: (s) => this.buildExcludedFolders(s) },
 					{ name: "Auto-sync interval", render: (s) => this.buildSyncInterval(s) },
+					{ name: "Re-sync everything", render: (s) => this.buildResyncAll(s) },
 				],
 			},
 			{
@@ -117,6 +119,7 @@ export class RemarkableSyncSettingTab extends PluginSettingTab {
 		this.buildFolderFilter(new Setting(containerEl));
 		this.buildExcludedFolders(new Setting(containerEl));
 		this.buildSyncInterval(new Setting(containerEl));
+		this.buildResyncAll(new Setting(containerEl));
 
 		// --- Status ---
 		new Setting(containerEl).setName("Status").setHeading();
@@ -292,16 +295,42 @@ export class RemarkableSyncSettingTab extends PluginSettingTab {
 			});
 	}
 
+	private buildResyncAll(setting: Setting): void {
+		setting
+			.setName("Re-sync everything")
+			.setDesc(
+				"Download every document again and replace its PDF, even if it hasn't changed. " +
+				"Use this after an update that improves how documents are drawn."
+			)
+			.addButton((btn) =>
+				btn.setButtonText("Re-sync all").onClick(async () => {
+					btn.setButtonText("Re-syncing...");
+					btn.setDisabled(true);
+					try {
+						await this.plugin.runSync(true);
+					} finally {
+						btn.setButtonText("Re-sync all");
+						btn.setDisabled(false);
+						this.renderLastSync();
+					}
+				})
+			);
+	}
+
 	// --- Status rows ---
 
 	private buildLastSync(setting: Setting): void {
-		setting
-			.setName("Last sync")
-			.setDesc(
-				this.plugin.settings.lastSyncTime
-					? new Date(this.plugin.settings.lastSyncTime).toLocaleString()
-					: "Never"
-			);
+		this.lastSyncSetting = setting;
+		setting.setName("Last sync");
+		this.renderLastSync();
+	}
+
+	private renderLastSync(): void {
+		this.lastSyncSetting?.setDesc(
+			this.plugin.settings.lastSyncTime
+				? new Date(this.plugin.settings.lastSyncTime).toLocaleString()
+				: "Never"
+		);
 	}
 
 	private buildCheckStatus(setting: Setting): void {
