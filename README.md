@@ -73,8 +73,7 @@ Ballpoint, Fineliner, Marker, Pencil, Mechanical Pencil, Calligraphy Pen, Paintb
 |---------|---------|-------------|
 | Sync folder | `reMarkable/` | Subfolder in your vault for synced documents |
 | Excluded folders | (none) | Comma-separated reMarkable folders (and their subfolders) to skip, e.g. `Archive, Work/Old` |
-| Auto-sync | Off | Sync automatically on a timer |
-| Sync interval | 5 min | How often to auto-sync |
+| Auto-sync interval | Manual only | Every 5, 15, 30 or 60 minutes, or daily. Timed from the last sync, so a daily sync still runs if Obsidian was closed when it fell due |
 
 ## Development
 

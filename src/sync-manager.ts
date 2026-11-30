@@ -121,6 +121,21 @@ export function isInExcludedFolder(docPath: string, excluded: string[]): boolean
 
 export type ProgressCallback = (message: string) => void;
 
+// Shortest wait before an overdue auto-sync, so startup isn't slowed down.
+export const AUTO_SYNC_MIN_DELAY_MS = 60 * 1000;
+
+/**
+ * How long to wait before the first auto-sync. Counting from the last sync
+ * rather than from startup means long intervals (daily) still run when
+ * Obsidian isn't left open for the whole interval: an overdue sync runs a
+ * minute after startup.
+ */
+export function firstAutoSyncDelay(intervalMs: number, lastSyncIso: string, nowMs: number): number {
+	const last = Date.parse(lastSyncIso);
+	const sinceLast = Number.isNaN(last) ? intervalMs : nowMs - last;
+	return Math.min(intervalMs, Math.max(AUTO_SYNC_MIN_DELAY_MS, intervalMs - sinceLast));
+}
+
 // --- Sync manager ---
 
 export interface SyncOptions {

@@ -2,7 +2,7 @@ import { FileSystemAdapter, Notice, Plugin, TFile, normalizePath, requestUrl } f
 import { homedir } from "os";
 import { RemarkableSyncSettings, DEFAULT_SETTINGS, RemarkableSyncSettingTab } from "./settings";
 import { RemarkableCloudClient, type FileOps, type FetchFn } from "./cloud-client";
-import { SyncManager, parseFolderList } from "./sync-manager";
+import { SyncManager, parseFolderList, firstAutoSyncDelay } from "./sync-manager";
 import { SYNC_INTERVALS, SYNC_LOG_FILENAME } from "./constants";
 import { TOKEN_STORAGE_KEY, migrateLegacyToken } from "./token-migration";
 
@@ -10,6 +10,7 @@ export default class RemarkableSyncPlugin extends Plugin {
 	settings: RemarkableSyncSettings = DEFAULT_SETTINGS;
 	private client!: RemarkableCloudClient;
 	private syncIntervalId: number | null = null;
+	private syncTimeoutId: number | null = null;
 	private statusBarItem: HTMLElement | null = null;
 	private ribbonIconEl: HTMLElement | null = null;
 	private isSyncing = false;
@@ -377,16 +378,25 @@ export default class RemarkableSyncPlugin extends Plugin {
 	restartAutoSync(): void {
 		this.stopAutoSync();
 		const intervalMs = SYNC_INTERVALS[this.settings.syncIntervalLabel];
-		if (intervalMs && intervalMs > 0) {
+		if (!intervalMs || intervalMs <= 0) return;
+		// The first run is timed from the last sync, then every interval after.
+		const firstDelay = firstAutoSyncDelay(intervalMs, this.settings.lastSyncTime, Date.now());
+		this.syncTimeoutId = window.setTimeout(() => {
+			this.syncTimeoutId = null;
+			// runSync reports its own failures via Notice; nothing to await here.
+			void this.runSync();
 			this.syncIntervalId = window.setInterval(() => {
-				// runSync reports its own failures via Notice; nothing to await here.
 				void this.runSync();
 			}, intervalMs);
 			this.registerInterval(this.syncIntervalId);
-		}
+		}, firstDelay);
 	}
 
 	private stopAutoSync(): void {
+		if (this.syncTimeoutId !== null) {
+			window.clearTimeout(this.syncTimeoutId);
+			this.syncTimeoutId = null;
+		}
 		if (this.syncIntervalId !== null) {
 			window.clearInterval(this.syncIntervalId);
 			this.syncIntervalId = null;
