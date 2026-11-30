@@ -50,6 +50,12 @@ export const SCALE = 514 / RM_DEFAULT_WIDTH_PX;
 // exports at 227 px per inch, so its PDFs use the CTM 0.317180616 = 72/227.
 export const COORD_SCALE = 72 / 227;
 
+// pdf-lib stamps new and re-saved PDFs with the current time, so the same page
+// would render to different bytes every second. Leaving the metadata alone
+// makes output a pure function of the document, which lets the sync skip
+// rewriting PDFs that haven't changed (and keeps an original PDF's own metadata).
+export const DETERMINISTIC = { updateMetadata: false } as const;
+
 // Color map: index → {r, g, b} in 0–1 range
 // Values calibrated against reMarkable's own PDF export (reference_sheets/)
 const COLOR_MAP: Record<number, { r: number; g: number; b: number }> = {
@@ -380,7 +386,7 @@ export async function renderPageToPdf(
 	page: Page,
 	backgroundPdf?: Uint8Array
 ): Promise<Uint8Array> {
-	const doc = await PDFDocument.create();
+	const doc = await PDFDocument.create(DETERMINISTIC);
 
 	const geo = computePageGeometry(page);
 	const pdfPage = doc.addPage([geo.pageWidthPt, geo.pageHeightPt]);
@@ -435,13 +441,13 @@ export async function renderNotebookToPdf(
 	pages: Page[],
 	backgroundPdfs?: (Uint8Array | null)[]
 ): Promise<Uint8Array> {
-	const outputDoc = await PDFDocument.create();
+	const outputDoc = await PDFDocument.create(DETERMINISTIC);
 
 	for (let i = 0; i < pages.length; i++) {
 		const background = backgroundPdfs && i < backgroundPdfs.length ? backgroundPdfs[i] : null;
 		const pagePdfBytes = await renderPageToPdf(pages[i], background ?? undefined);
 
-		const pageDoc = await PDFDocument.load(pagePdfBytes);
+		const pageDoc = await PDFDocument.load(pagePdfBytes, DETERMINISTIC);
 		const copiedPages = await outputDoc.copyPages(pageDoc, pageDoc.getPageIndices());
 		for (const p of copiedPages) {
 			outputDoc.addPage(p);
@@ -456,8 +462,8 @@ async function mergeWithBackground(
 	backgroundPdf: Uint8Array
 ): Promise<Uint8Array> {
 	try {
-		const bgDoc = await PDFDocument.load(backgroundPdf);
-		const annotDoc = await PDFDocument.load(annotationPdf);
+		const bgDoc = await PDFDocument.load(backgroundPdf, DETERMINISTIC);
+		const annotDoc = await PDFDocument.load(annotationPdf, DETERMINISTIC);
 
 		if (bgDoc.getPageCount() === 0) return backgroundPdf;
 

@@ -13,6 +13,7 @@ import {
 	renderPageToPdf,
 	renderNotebookToPdf,
 	computeTextBlocksBottomRawY,
+	DETERMINISTIC,
 } from "./pdf-renderer";
 
 // --- Data structures ---
@@ -300,10 +301,10 @@ export class DocumentConverter {
 		pageNum: number
 	): Promise<Uint8Array | null> {
 		try {
-			const srcDoc = await PDFDocument.load(pdfData);
+			const srcDoc = await PDFDocument.load(pdfData, DETERMINISTIC);
 			if (pageNum >= srcDoc.getPageCount()) return null;
 
-			const newDoc = await PDFDocument.create();
+			const newDoc = await PDFDocument.create(DETERMINISTIC);
 			const [copiedPage] = await newDoc.copyPages(srcDoc, [pageNum]);
 			newDoc.addPage(copiedPage);
 			return new Uint8Array(await newDoc.save());

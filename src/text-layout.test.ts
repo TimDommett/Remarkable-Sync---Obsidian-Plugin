@@ -181,6 +181,17 @@ test("a Paper Pro page renders at reMarkable's page size (514 x 685 pt)", async 
 	assert.equal(height, 685);
 });
 
+test("rendering is deterministic: no timestamps, so unchanged pages give identical bytes", async () => {
+	// pdf-lib stamps new PDFs with the current time unless told not to; that
+	// made every re-render differ and defeated the sync's skip-identical-write.
+	const page = parseSheetPage("Text");
+	const a = await renderPageToPdf(page);
+	const b = await renderPageToPdf(page);
+	assert.deepEqual(a, b);
+	const text = new TextDecoder("latin1").decode(a);
+	assert.ok(!text.includes("/CreationDate") && !text.includes("/ModDate"), "no time stamps in the PDF");
+});
+
 test("files without a recorded paper size use the reMarkable 2 page (1404 x 1872)", () => {
 	// Header only: no blocks at all, so no scene info.
 	const header = new TextEncoder().encode("reMarkable .lines file, version=6          ");
