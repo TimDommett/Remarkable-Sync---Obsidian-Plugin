@@ -185,6 +185,8 @@ export interface TextLayout {
 	 * draws something), px from the page top; 0 when nothing is drawn.
 	 */
 	bottom: number;
+	/** Baseline of the last line that draws something, if any. */
+	lastTextBaseline: number | undefined;
 	/** Baseline of the line holding the character at `charOffset`, if any. */
 	anchorBaseline(charOffset: number): number | undefined;
 }
@@ -381,15 +383,20 @@ export function layoutTextBlock(tb: TextBlock, pageWidthPx: number): TextLayout 
 
 	// Empty paragraphs push text down but draw nothing, so they don't count.
 	let bottom = 0;
+	let lastTextBaseline: number | undefined;
 	for (const line of lines) {
 		const visible = line.runs.some((r) => r.text.trim().length > 0) || markers.some((m) => m.baseline === line.baseline);
-		if (visible) bottom = Math.max(bottom, line.baseline + DESCENT * paragraphStyleSpec(line.style).size);
+		if (visible) {
+			bottom = Math.max(bottom, line.baseline + DESCENT * paragraphStyleSpec(line.style).size);
+			lastTextBaseline = line.baseline;
+		}
 	}
 
 	return {
 		lines,
 		markers,
 		bottom,
+		lastTextBaseline,
 		anchorBaseline(charOffset: number): number | undefined {
 			for (const line of lines) {
 				if (charOffset >= line.start && charOffset < line.end) return line.baseline;

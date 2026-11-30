@@ -49,10 +49,12 @@ function crdtKey(id: CrdtId): string {
 	return `${id[0]}:${id[1]}`;
 }
 
-// Groups anchored to these reserved ids (2^48 - 2 and 2^48 - 1) rather than to
-// a character sit on the baseline of the text's first line in reMarkable's
-// export (measured on the "Page}" page of reference_sheets/Pages).
-function isTextStartAnchor(id: CrdtId): boolean {
+// Groups anchored to these reserved ids (2^48 - 1, and 2^48 - 2 treated the
+// same) rather than to a character follow the end of the text: reMarkable's
+// export puts them on the baseline of the last line that has text (measured on
+// three exports, including the "Page}" page of reference_sheets/Pages, whose
+// trailing empty line doesn't count).
+function isTextEndAnchor(id: CrdtId): boolean {
 	return id[0] === 0 && id[1] >= 2 ** 48 - 2;
 }
 
@@ -977,8 +979,8 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 				walked.add(walkKey);
 				const nd = treeNodeMap.get(walkKey);
 				if (nd?.anchorId) {
-					if (isTextStartAnchor(nd.anchorId)) {
-						anchorY = layout.lines[0]?.baseline ?? 0;
+					if (isTextEndAnchor(nd.anchorId)) {
+						anchorY = layout.lastTextBaseline ?? layout.lines[0]?.baseline ?? 0;
 					} else {
 						const charOff = charPositions.get(crdtKey(nd.anchorId));
 						if (charOff !== undefined) {

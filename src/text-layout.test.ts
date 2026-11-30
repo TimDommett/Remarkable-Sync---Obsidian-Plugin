@@ -152,11 +152,23 @@ test("empty paragraphs keep their height and anchor to their own line", () => {
 
 // --- Strokes anchored to text ---
 
+test("the end-of-text anchor is the last line with text, after wrapping", () => {
+	// Drawings anchored to the end of the text move down as the text grows;
+	// empty paragraphs after the text don't count.
+	const long = "word ".repeat(120).trim();
+	const layout = layoutTextBlock(block(`Title\n${long}\n\n`, [[0, STYLE_HEADING]]), 1620);
+	const textLines = layout.lines.filter((l) => l.runs.length > 0);
+	assert.ok(textLines.length > 3, "fixture must wrap");
+	assert.equal(layout.lastTextBaseline, textLines[textLines.length - 1].baseline);
+	assert.ok(layout.lastTextBaseline! < layout.lines[layout.lines.length - 1].baseline);
+});
+
 test("Pages sheet: strokes anchored to text land where reMarkable draws them", () => {
 	// One page of the Pages sheet (page_1_*.rm, the 4th page of Pages.pdf) has
 	// typed text "Page}" crossed out with an X anchored to its characters, and
-	// handwriting anchored to the reserved start-of-text id (2^48 - 1), which
-	// used to overflow and be dropped.
+	// handwriting anchored to the reserved end-of-text id (2^48 - 1), which
+	// used to overflow and be dropped. The text is "Page}\n": the trailing
+	// empty line doesn't count, so the handwriting follows the "Page}" line.
 	const page = parseSheetPage("Pages", "page_1_");
 	const strokes = page.layers.flatMap((l) => l.strokes);
 	const minY = (pred: (x: number) => boolean) =>
