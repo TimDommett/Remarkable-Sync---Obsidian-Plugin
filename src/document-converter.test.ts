@@ -13,7 +13,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PDFDocument } from "pdf-lib";
-import { convertDocument, extendPageHeightForContent, CONTENT_BOTTOM_MARGIN_PX } from "./document-converter";
+import {
+	convertDocument,
+	extendPageHeightForContent,
+	matchBlankPagesToNeighbours,
+	CONTENT_BOTTOM_MARGIN_PX,
+} from "./document-converter";
 import { computeTextBlocksBottomRawY } from "./pdf-renderer";
 import type { Page, Stroke, TextBlock } from "./rm-parser";
 
@@ -135,6 +140,31 @@ test("empty / whitespace-only text blocks are ignored", () => {
 
 	extendPageHeightForContent(page);
 	assert.equal(page.height, DEFAULT_HEIGHT);
+});
+
+// --- Pages without a .rm file ---
+
+test("a blank page takes the paper size of its neighbours", () => {
+	const paperPro = (): Page => ({ ...makePage({}), width: 1620, height: 2160, paperHeight: 2160 });
+	const rm2 = (): Page => ({ ...makePage({}), width: 1404, height: 1872, paperHeight: 1872 });
+	const long = (): Page => ({ ...makePage({}), width: 1620, height: 3000, paperHeight: 2160 });
+	const blank = (): Page => makePage({}); // what the converter makes for a page with no .rm
+
+	// Before it wins; a long neighbour lends its paper, not its extended height.
+	const pages = [long(), blank(), rm2(), blank()];
+	matchBlankPagesToNeighbours(pages, new Set([1, 3]));
+	assert.deepEqual([pages[1].width, pages[1].height], [1620, 2160]);
+	assert.deepEqual([pages[3].width, pages[3].height], [1404, 1872]);
+
+	// A leading blank page looks after itself.
+	const leading = [blank(), paperPro()];
+	matchBlankPagesToNeighbours(leading, new Set([0]));
+	assert.deepEqual([leading[0].width, leading[0].height], [1620, 2160]);
+
+	// No drawn page at all: Paper Pro paper, as these pages rendered before.
+	const none = [blank(), blank()];
+	matchBlankPagesToNeighbours(none, new Set([0, 1]));
+	assert.deepEqual([none[1].width, none[1].height], [1620, 2160]);
 });
 
 // --- Un-annotated imported PDFs (issue #16) ---

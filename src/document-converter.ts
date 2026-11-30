@@ -109,6 +109,7 @@ export class DocumentConverter {
 
 		const parsedPages: Page[] = [];
 		const backgroundPdfs: (Uint8Array | null)[] = [];
+		const blankPages = new Set<number>(); // pages with no (readable) .rm file
 
 		for (let i = 0; i < content.pages.length; i++) {
 			const pageInfo = content.pages[i];
@@ -131,9 +132,11 @@ export class DocumentConverter {
 					parsedPages.push(page);
 				} catch {
 					parsedPages.push(emptyPage(pageInfo.pageId, pageInfo.template));
+					blankPages.add(i);
 				}
 			} else {
 				parsedPages.push(emptyPage(pageInfo.pageId, pageInfo.template));
+				blankPages.add(i);
 			}
 
 			if (content.originalPdf) {
@@ -147,6 +150,8 @@ export class DocumentConverter {
 				backgroundPdfs.push(null);
 			}
 		}
+
+		matchBlankPagesToNeighbours(parsedPages, blankPages);
 
 		if (parsedPages.length === 1) {
 			return renderPageToPdf(parsedPages[0], backgroundPdfs[0] ?? undefined);
@@ -339,6 +344,26 @@ export function extendPageHeightForContent(page: Page): void {
 		page.height = Math.ceil(maxY + CONTENT_BOTTOM_MARGIN_PX);
 	}
 }
+
+// A page without a .rm file records no paper size. Give it the paper of the
+// nearest page before it that has one (else after it), so a blank page in a
+// Paper Pro notebook isn't drawn at the reMarkable 2 size. With no drawn page
+// at all, use the Paper Pro paper, which is what such pages rendered at before.
+export function matchBlankPagesToNeighbours(pages: Page[], blank: Set<number>): void {
+	for (const i of blank) {
+		let source: Page | undefined;
+		for (let j = i - 1; j >= 0 && !source; j--) if (!blank.has(j)) source = pages[j];
+		for (let j = i + 1; j < pages.length && !source; j++) if (!blank.has(j)) source = pages[j];
+		const width = source?.width ?? PAPER_PRO_WIDTH;
+		const height = source?.paperHeight ?? source?.height ?? PAPER_PRO_HEIGHT;
+		pages[i].width = width;
+		pages[i].height = height;
+		pages[i].paperHeight = height;
+	}
+}
+
+const PAPER_PRO_WIDTH = 1620;
+const PAPER_PRO_HEIGHT = 2160;
 
 function emptyPage(pageId: string, template: string | null = null): Page {
 	return {
