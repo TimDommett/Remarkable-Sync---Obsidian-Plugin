@@ -120,6 +120,19 @@ test("wrapped lines are 45.55px apart and a new paragraph adds 24px", () => {
 	}
 });
 
+test("a word longer than the line is broken without running past the margin", () => {
+	// A short word, then one too long for any line: it moves to the next line
+	// and is broken wherever it fills it, in every style.
+	for (const style of [STYLE_HEADING, 1]) {
+		const layout = layoutTextBlock(block(`Hi  ${"a".repeat(300)} end`, [[0, style]]), 1620);
+		for (const line of layout.lines) {
+			const right = line.runs.reduce((x, r) => Math.max(x, r.x + r.width), 0);
+			assert.ok(right <= 238 + 1144 + 1e-6, `style ${style}: line ends at ${right}`);
+		}
+		assert.equal(layout.lines[0].runs.map((r) => r.text).join(""), "Hi");
+	}
+});
+
 test("a heading after body text gets 88px above it and 76px lines", () => {
 	const heading = "Heading ".repeat(30).trim();
 	const layout = layoutTextBlock(block(`Body\n${heading}`, [[5, STYLE_HEADING]]), 1620);

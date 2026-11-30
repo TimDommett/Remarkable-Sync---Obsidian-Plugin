@@ -257,7 +257,9 @@ function wrapHardLine(
 		const w = width(i);
 		const ch = text[i];
 		const isSpace = ch === " " || ch === "\t";
-		if (!isSpace && lineWidth + w > available && i > lineStart) {
+		// Break at the last opportunity; if what's left is still too long (a word
+		// longer than the line), break again right before this character.
+		while (!isSpace && lineWidth + w > available && i > lineStart) {
 			if (lastBreak > lineStart) {
 				lines.push({ start: lineStart, end: lastBreak });
 				lineStart = lastBreak;
@@ -356,6 +358,7 @@ export function layoutTextBlock(tb: TextBlock, pageWidthPx: number): TextLayout 
 			for (let r = runs.length - 1; r >= 0; r--) {
 				const trimmed = runs[r].text.replace(/[ \t]+$/, "");
 				if (trimmed.length > 0) {
+					runs[r].width -= (runs[r].text.length - trimmed.length) * charWidth(runs[r].face, " ");
 					runs[r].text = trimmed;
 					break;
 				}
