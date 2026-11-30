@@ -210,11 +210,11 @@ test("rendering is deterministic: no timestamps, so unchanged pages give identic
 	// pdf-lib stamps new PDFs with the current time unless told not to; that
 	// made every re-render differ and defeated the sync's skip-identical-write.
 	const page = parseSheetPage("Text");
-	const a = await renderPageToPdf(page);
-	const b = await renderPageToPdf(page);
-	assert.deepEqual(a, b);
-	const text = new TextDecoder("latin1").decode(a);
-	assert.ok(!text.includes("/CreationDate") && !text.includes("/ModDate"), "no time stamps in the PDF");
+	const pdf = await renderPageToPdf(page);
+	const doc = await PDFDocument.load(pdf, { updateMetadata: false });
+	assert.equal(doc.getCreationDate(), undefined, "no creation date");
+	assert.equal(doc.getModificationDate(), undefined, "no modification date");
+	assert.deepEqual(await renderPageToPdf(page), pdf);
 });
 
 test("files without a recorded paper size use the reMarkable 2 page (1404 x 1872)", () => {
