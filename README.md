@@ -20,6 +20,7 @@ If you find this plugin useful, please consider [supporting its development](htt
 - **High-fidelity PDF rendering** - all 9 pen types with calibrated colors, widths, and opacity
 - **Full color support** - 14 colors including shader and highlighter
 - **Text rendering** - typed text laid out like reMarkable's own export: paragraph styles (headings, subheadings, bullets, checkboxes, numbered lists), bold and italic, and drawings that stay attached to the text
+- **Page templates** - Lines, Grid and Checklist backgrounds drawn where reMarkable draws them
 - **Layered drawing support** - preserves layer ordering
 - **Extended pages** - vertically scrolled pages rendered correctly
 - **Incremental sync** - only downloads changed documents

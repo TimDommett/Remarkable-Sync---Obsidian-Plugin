@@ -163,7 +163,12 @@ export interface Page {
 	textBlocks: TextBlock[];
 	/** Paper size in screen px: 1620x2160 (Paper Pro) or 1404x1872 (reMarkable 1/2). */
 	width: number;
+	/** Page height in screen px: the paper height, or more for a long page. */
 	height: number;
+	/** The paper height, kept when `height` grows for a long page. */
+	paperHeight?: number;
+	/** Page template name from the document's .content, e.g. "P Lines medium". */
+	template?: string | null;
 }
 
 // Paper size for files that don't record one: they predate the Paper Pro, so
@@ -1010,6 +1015,7 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 		textBlocks: textBlock && textBlock.text.trim() ? [textBlock] : [],
 		width: paperSize.width,
 		height: paperSize.height,
+		paperHeight: paperSize.height,
 	};
 }
 

@@ -31,6 +31,7 @@ src/
   document-converter.ts  # reMarkable archive -> PDF pipeline (pdf-lib)
   rm-parser.ts           # Binary .rm v6 format parser (strokes + CRDT text, paper size)
   text-layout.ts         # Typed-text layout matching reMarkable's export (also anchors strokes)
+  template-renderer.ts   # Page templates (Lines, Grid, Checklist) behind notebook pages
   pdf-renderer.ts        # Page -> PDF rendering via pdf-lib (calibrated colors/widths)
   settings.ts            # Settings tab UI (getSettingDefinitions() for 1.13+, display() fallback)
   token-migration.ts     # One-time move of the auth token from ~/.remarkable-sync into local storage

@@ -20,6 +20,7 @@ import {
 } from "pdf-lib";
 
 import type { Page, Stroke, Point } from "./rm-parser";
+import { drawTemplate } from "./template-renderer";
 import { PenType } from "./rm-parser";
 import {
 	layoutTextBlock,
@@ -383,6 +384,13 @@ export async function renderPageToPdf(
 
 	const geo = computePageGeometry(page);
 	const pdfPage = doc.addPage([geo.pageWidthPt, geo.pageHeightPt]);
+
+	// Notebook pages get their template behind everything; annotated PDF pages
+	// already have the original page as their background.
+	if (!backgroundPdf && page.template) {
+		const paper = { width: page.width, height: page.paperHeight ?? page.height };
+		await drawTemplate(pdfPage, page.template, paper, page.height, geo.pageHeightPt, COORD_SCALE, (f) => doc.embedFont(f));
+	}
 
 	const extGStates = new Map<number, string>();
 

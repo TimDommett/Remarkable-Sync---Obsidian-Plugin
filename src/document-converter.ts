@@ -31,7 +31,9 @@ export interface ArchiveMetadata {
 }
 
 /** A `cPages.pages` entry: an object on newer firmware, a bare page ID on older. */
-type CPageEntry = string | { id?: string; verticalScroll?: { value?: number | null } };
+type CPageEntry =
+	| string
+	| { id?: string; verticalScroll?: { value?: number | null }; template?: { value?: string | null } };
 
 /** The fields read from the archive's `.content` JSON. */
 interface ContentInfo {
@@ -117,6 +119,7 @@ export class DocumentConverter {
 						pageInfo.rmData.byteOffset + pageInfo.rmData.byteLength
 					));
 					page.pageId = pageInfo.pageId;
+					page.template = pageInfo.template;
 
 					// Extend the page height when stroke OR typed-text content
 					// runs past the bottom of the paper (long / vertically
@@ -126,10 +129,10 @@ export class DocumentConverter {
 
 					parsedPages.push(page);
 				} catch {
-					parsedPages.push(emptyPage(pageInfo.pageId));
+					parsedPages.push(emptyPage(pageInfo.pageId, pageInfo.template));
 				}
 			} else {
-				parsedPages.push(emptyPage(pageInfo.pageId));
+				parsedPages.push(emptyPage(pageInfo.pageId, pageInfo.template));
 			}
 
 			if (content.originalPdf) {
@@ -201,11 +204,15 @@ export class DocumentConverter {
 		// Check cPages (newer format) and extract per-page metadata
 		const cPages = contentInfo.cPages;
 		const pageVerticalScroll = new Map<string, number>();
+		const pageTemplate = new Map<string, string>();
 		if (cPages && cPages.pages) {
 			pageIds = cPages.pages.map((p) => {
 				const id = (typeof p === "object" ? p.id ?? p : p) as string;
 				if (typeof p === "object" && p.verticalScroll?.value != null) {
 					pageVerticalScroll.set(id, p.verticalScroll.value);
+				}
+				if (typeof p === "object" && p.template?.value) {
+					pageTemplate.set(id, p.template.value);
 				}
 				return id;
 			});
@@ -229,7 +236,7 @@ export class DocumentConverter {
 			const pageInfo: PageInfo = {
 				pageId,
 				rmData: null,
-				template: null,
+				template: pageTemplate.get(pageId) ?? null,
 				verticalScroll: pageVerticalScroll.get(pageId) ?? null,
 			};
 
@@ -246,7 +253,7 @@ export class DocumentConverter {
 				if (name.includes(`${pageId}-metadata.json`)) {
 					try {
 						const meta = JSON.parse(this.textOf(name)) as { template?: string | null };
-						pageInfo.template = meta.template ?? null;
+						pageInfo.template = pageInfo.template ?? meta.template ?? null;
 					} catch {
 						// ignore
 					}
@@ -332,7 +339,7 @@ export function extendPageHeightForContent(page: Page): void {
 	}
 }
 
-function emptyPage(pageId: string): Page {
+function emptyPage(pageId: string, template: string | null = null): Page {
 	return {
 		pageId,
 		layers: [],
@@ -340,6 +347,8 @@ function emptyPage(pageId: string): Page {
 		textBlocks: [],
 		width: DEFAULT_PAPER_WIDTH,
 		height: DEFAULT_PAPER_HEIGHT,
+		paperHeight: DEFAULT_PAPER_HEIGHT,
+		template,
 	};
 }
 
