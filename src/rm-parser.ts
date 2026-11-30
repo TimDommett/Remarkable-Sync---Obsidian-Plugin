@@ -13,6 +13,8 @@
  * Tag format: varint where index = varint >> 4, type = varint & 0xF
  */
 
+import { layoutTextBlock } from "./text-layout";
+
 // --- Constants ---
 
 const HEADER_LENGTH = 43; // "reMarkable .lines file, version=6" + padding
@@ -21,6 +23,7 @@ const BLOCK_SCENE_TREE = 1;
 const BLOCK_TREE_NODE = 2;
 const BLOCK_LINE_ITEM = 5;
 const BLOCK_ROOT_TEXT = 7;
+const BLOCK_SCENE_INFO = 13;
 
 // Tag types
 const TAG_BYTE1 = 0x1;
@@ -44,6 +47,13 @@ function readCrdtId(reader: BinaryReader): CrdtId {
 
 function crdtKey(id: CrdtId): string {
 	return `${id[0]}:${id[1]}`;
+}
+
+// Groups anchored to these reserved ids (2^48 - 2 and 2^48 - 1) rather than to
+// a character sit on the baseline of the text's first line in reMarkable's
+// export (measured on the "Page}" page of reference_sheets/Pages).
+function isTextStartAnchor(id: CrdtId): boolean {
+	return id[0] === 0 && id[1] >= 2 ** 48 - 2;
 }
 
 // --- Scene tree types ---
@@ -124,12 +134,21 @@ export interface TextSpan {
 	italic: boolean;
 }
 
+/** Inline bold/italic applied to text[start, end). */
+export interface TextFormatRun {
+	start: number;
+	end: number;
+	bold: boolean;
+	italic: boolean;
+}
+
 export interface TextBlock {
 	text: string;
 	posX: number;
 	posY: number;
 	width: number;
 	paragraphStyles: Map<number, number>;
+	formatRuns?: TextFormatRun[];
 }
 
 export interface Layer {
@@ -142,9 +161,15 @@ export interface Page {
 	layers: Layer[];
 	textSpans: TextSpan[];
 	textBlocks: TextBlock[];
+	/** Paper size in screen px: 1620x2160 (Paper Pro) or 1404x1872 (reMarkable 1/2). */
 	width: number;
 	height: number;
 }
+
+// Paper size for files that don't record one: they predate the Paper Pro, so
+// they come from a reMarkable 1 or 2.
+export const DEFAULT_PAPER_WIDTH = 1404;
+export const DEFAULT_PAPER_HEIGHT = 1872;
 
 // --- Binary reader ---
 
@@ -197,14 +222,16 @@ class BinaryReader {
 	}
 
 	readVarint(): number {
+		// Arithmetic rather than bit shifts: CrdtIds can exceed 32 bits (the
+		// special text anchors are 2^48 - 1 and 2^48 - 2).
 		let result = 0;
-		let shift = 0;
+		let factor = 1;
 		while (true) {
 			if (this.pos >= this.length) throw new Error("EOF");
 			const b = this.view.getUint8(this.pos++);
-			result |= (b & 0x7f) << shift;
+			result += (b & 0x7f) * factor;
 			if ((b & 0x80) === 0) break;
-			shift += 7;
+			factor *= 128;
 		}
 		return result;
 	}
@@ -392,38 +419,6 @@ function computeOffsetForNode(
 	return { x: xOffset, y: yOffset };
 }
 
-// --- Text anchor Y positioning ---
-
-// Line heights in reMarkable pixels, matching pdf-renderer.ts font settings.
-// Computed as: lineHeightPt * (RM_WIDTH_PX / RM_WIDTH_PT) = lineHeightPt * 1404/514
-const RM_PX_PER_PT = 1404 / 514;
-const STYLE_PLAIN = 1;
-const STYLE_HEADING = 2;
-const STYLE_BOLD = 3;
-
-function getLineHeightPx(style: number): number {
-	switch (style) {
-		case STYLE_HEADING: return 26 * RM_PX_PER_PT;
-		case STYLE_BOLD: return 23 * RM_PX_PER_PT;
-		default: return 23 * RM_PX_PER_PT;
-	}
-}
-
-function computeAnchorYOffset(tb: TextBlock, anchorCharOffset: number): number {
-	const paragraphs = tb.text.split("\n");
-	let yOffset = tb.posY;
-	let charOff = 0;
-
-	for (let i = 0; i < paragraphs.length; i++) {
-		const style = tb.paragraphStyles.get(charOff) ?? STYLE_PLAIN;
-		yOffset += getLineHeightPx(style);
-		charOff += paragraphs[i].length + 1; // +1 for newline
-		if (charOff > anchorCharOffset) break;
-	}
-
-	return yOffset;
-}
-
 // --- RootText parsing ---
 
 interface RootTextResult {
@@ -462,11 +457,18 @@ function parseRootTextBlock(reader: BinaryReader): RootTextResult | null {
 		}
 	}
 
+	// Kept even when blank: empty paragraphs still position anchored strokes.
 	const resolved = resolveTextContent(textItems, textFormats);
-	if (!resolved.text.trim()) return null;
 
 	return {
-		textBlock: { text: resolved.text, posX, posY, width, paragraphStyles: resolved.paragraphStyles },
+		textBlock: {
+			text: resolved.text,
+			posX,
+			posY,
+			width,
+			paragraphStyles: resolved.paragraphStyles,
+			formatRuns: resolved.formatRuns,
+		},
 		charPositions: resolved.charPositions,
 	};
 }
@@ -788,6 +790,7 @@ function toposortItems(items: CrdtTextItem[]): CrdtId[] {
 interface ResolvedText {
 	text: string;
 	paragraphStyles: Map<number, number>;
+	formatRuns: TextFormatRun[];
 	charPositions: Map<string, number>; // CrdtId key → char offset in resolved text
 }
 
@@ -806,17 +809,36 @@ function resolveTextContent(
 		itemMap.set(crdtKey(item.itemId), item);
 	}
 
-	// Build result string and char positions map in a single pass
+	// Build result string and char positions map in a single pass. Format codes
+	// sit between characters and switch inline styles: 1/2 start/end bold,
+	// 3/4 start/end italic.
 	const result: string[] = [];
 	const charPositions = new Map<string, number>();
+	const formatRuns: TextFormatRun[] = [];
+	let bold = false;
+	let italic = false;
 	let offset = 0;
 	for (const id of sortedIds) {
 		const item = itemMap.get(crdtKey(id));
 		if (!item) continue;
 		if (item.deletedLength > 0) continue;
-		if (typeof item.value === "number") continue; // skip format codes
+		if (typeof item.value === "number") {
+			if (item.value === 1) bold = true;
+			else if (item.value === 2) bold = false;
+			else if (item.value === 3) italic = true;
+			else if (item.value === 4) italic = false;
+			continue;
+		}
 		charPositions.set(crdtKey(id), offset);
 		if (item.value) {
+			if (bold || italic) {
+				const last = formatRuns[formatRuns.length - 1];
+				if (last && last.end === offset && last.bold === bold && last.italic === italic) {
+					last.end += item.value.length;
+				} else {
+					formatRuns.push({ start: offset, end: offset + item.value.length, bold, italic });
+				}
+			}
 			result.push(item.value);
 			offset += item.value.length;
 		}
@@ -839,6 +861,7 @@ function resolveTextContent(
 	return {
 		text: result.join(""),
 		paragraphStyles,
+		formatRuns,
 		charPositions,
 	};
 }
@@ -855,6 +878,7 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 	const sceneTreeEntries: SceneTreeEntry[] = [];
 	const treeNodeMap = new Map<string, TreeNodeData>();
 	let textResult: RootTextResult | null = null;
+	let paperSize = { width: DEFAULT_PAPER_WIDTH, height: DEFAULT_PAPER_HEIGHT };
 
 	// Skip header (exactly 43 bytes)
 	if (reader.remaining() < HEADER_LENGTH + 8) {
@@ -906,6 +930,11 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 				try {
 					textResult = parseRootTextBlock(contentReader);
 				} catch { /* skip */ }
+			} else if (blockType === BLOCK_SCENE_INFO && blockLen > 0) {
+				const contentReader = reader.slice(contentStart, blockLen);
+				try {
+					paperSize = parseScenePaperSize(contentReader) ?? paperSize;
+				} catch { /* skip */ }
 			}
 
 			reader.seek(contentEnd);
@@ -922,27 +951,34 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 
 	const textBlock = textResult?.textBlock ?? null;
 	const charPositions = textResult?.charPositions ?? null;
+	// Lay the text out once: strokes anchored to a character move with the
+	// baseline of the line that character ends up on.
+	const layout = textBlock ? layoutTextBlock(textBlock, paperSize.width) : null;
 
 	// Apply per-line offsets based on each line's parent group:
 	// - X offset from anchor_origin_x (tree walk)
-	// - Y offset from text anchor (anchor_id → paragraph position)
+	// - Y offset from text anchor (anchor_id → baseline of the anchor's line)
 	const strokes: Stroke[] = [];
 	for (const { parentId, stroke } of lineItems) {
 		const treeOffset = computeOffsetForNode(parentId, entryByTreeId, treeNodeMap);
 
-		// Compute text-anchor Y offset: walk up the tree to find the first
-		// node with an anchor_id linking to a text character position.
+		// Walk up the tree to the first node with an anchor_id linking the group
+		// to a text character.
 		let anchorY = 0;
-		if (textBlock && charPositions) {
+		if (layout && charPositions) {
 			let walkKey = crdtKey(parentId);
 			const walked = new Set<string>();
 			while (walkKey && walkKey !== "0:0" && !walked.has(walkKey)) {
 				walked.add(walkKey);
 				const nd = treeNodeMap.get(walkKey);
 				if (nd?.anchorId) {
-					const charOff = charPositions.get(crdtKey(nd.anchorId));
-					if (charOff !== undefined) {
-						anchorY = computeAnchorYOffset(textBlock, charOff);
+					if (isTextStartAnchor(nd.anchorId)) {
+						anchorY = layout.lines[0]?.baseline ?? 0;
+					} else {
+						const charOff = charPositions.get(crdtKey(nd.anchorId));
+						if (charOff !== undefined) {
+							anchorY = layout.anchorBaseline(charOff) ?? 0;
+						}
 					}
 					break;
 				}
@@ -971,10 +1007,27 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 		pageId: "",
 		layers,
 		textSpans: [],
-		textBlocks: textBlock ? [textBlock] : [],
-		width: 1404,
-		height: 1872,
+		textBlocks: textBlock && textBlock.text.trim() ? [textBlock] : [],
+		width: paperSize.width,
+		height: paperSize.height,
 	};
+}
+
+// SceneInfo tag 5 holds the paper size as two u32s (width, height) in screen
+// px; files written before the Paper Pro don't have it.
+function parseScenePaperSize(reader: BinaryReader): { width: number; height: number } | null {
+	while (reader.remaining() > 0) {
+		const tag = readTag(reader);
+		if (tag.index === 5 && tag.type === TAG_LENGTH4) {
+			const len = reader.readU32();
+			if (len < 8) return null;
+			const width = reader.readU32();
+			const height = reader.readU32();
+			return width > 0 && height > 0 ? { width, height } : null;
+		}
+		skipTagValue(reader, tag);
+	}
+	return null;
 }
 
 // --- LineItem block parsing ---

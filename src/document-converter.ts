@@ -8,7 +8,7 @@
  */
 
 import { PDFDocument } from "pdf-lib";
-import { parseRmFile, type Page } from "./rm-parser";
+import { parseRmFile, DEFAULT_PAPER_WIDTH, DEFAULT_PAPER_HEIGHT, type Page } from "./rm-parser";
 import {
 	renderPageToPdf,
 	renderNotebookToPdf,
@@ -119,10 +119,10 @@ export class DocumentConverter {
 					page.pageId = pageInfo.pageId;
 
 					// Extend the page height when stroke OR typed-text content
-					// runs past the default page bounds (long / vertically
+					// runs past the bottom of the paper (long / vertically
 					// scrolled pages) so it is not clipped. See
 					// extendPageHeightForContent.
-					await extendPageHeightForContent(page);
+					extendPageHeightForContent(page);
 
 					parsedPages.push(page);
 				} catch {
@@ -306,28 +306,18 @@ export class DocumentConverter {
 	}
 }
 
-// Extend the page height when stroke OR typed-text content runs past the default
-// page bounds (long / vertically scrolled pages) so it is not clipped in the
-// rendered PDF. This is content-driven and independent of the optional
-// `verticalScroll` metadata — long pages that lack it would otherwise be
-// silently truncated.
+// When strokes or typed text run past the bottom of the paper (a long,
+// scrolled page), reMarkable exports a taller page that ends a margin below the
+// content. Measured on reMarkable's own exports, that margin is about 56px below
+// the last text line's descent or the lowest stroke point. Content that stays on
+// the paper (even text whose line box overlaps the edge) leaves it unchanged.
 //
-// Both strokes and typed text are reduced to a single `maxY` in raw-Y units:
-// strokes contribute their lowest point directly, while a text block's rendered
-// bottom is `posY + renderedHeightPt / COORD_SCALE` (see
-// computeTextBlocksBottomRawY). This matters most for mixed pages where the
-// typed text sits BELOW where the strokes end — previously only strokes were
-// measured, so that text was cut off.
-//
-// Pages whose content stays within the default height are left untouched, so it
-// can never affect normal single-screen pages (maxY only ever grows, and the
-// height is reassigned only when it exceeds the threshold). The 0.885 factor
-// maps raw coordinate bounds to reMarkable's export bounds (calibrated against
-// reference_sheets/). Shared with the re-render.ts reference tool so both paths
-// stay in sync.
-export async function extendPageHeightForContent(page: Page): Promise<void> {
-	const defaultHeight = page.height; // 1872 for standard pages
-	const threshold = defaultHeight * 1.05;
+// Strokes contribute their lowest point; typed text its lowest visible line
+// (see computeTextBlocksBottomRawY), so text below the drawings is never cut
+// off. Shared with the re-render.ts reference tool so both paths stay in sync.
+export const CONTENT_BOTTOM_MARGIN_PX = 56;
+
+export function extendPageHeightForContent(page: Page): void {
 	let maxY = 0;
 	for (const layer of page.layers) {
 		for (const stroke of layer.strokes) {
@@ -336,13 +326,9 @@ export async function extendPageHeightForContent(page: Page): Promise<void> {
 			}
 		}
 	}
-	// Typed text is positioned independently of strokes and can extend below
-	// them (or below the default height); fold its rendered bottom into maxY.
-	const textBottomRawY = await computeTextBlocksBottomRawY(page);
-	if (textBottomRawY > maxY) maxY = textBottomRawY;
-	const scaledHeight = maxY * 0.885;
-	if (scaledHeight > threshold) {
-		page.height = scaledHeight;
+	maxY = Math.max(maxY, computeTextBlocksBottomRawY(page));
+	if (maxY > page.height) {
+		page.height = Math.ceil(maxY + CONTENT_BOTTOM_MARGIN_PX);
 	}
 }
 
@@ -352,8 +338,8 @@ function emptyPage(pageId: string): Page {
 		layers: [],
 		textSpans: [],
 		textBlocks: [],
-		width: 1404,
-		height: 1872,
+		width: DEFAULT_PAPER_WIDTH,
+		height: DEFAULT_PAPER_HEIGHT,
 	};
 }
 

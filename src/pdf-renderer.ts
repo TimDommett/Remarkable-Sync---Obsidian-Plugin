@@ -14,28 +14,40 @@ import {
 	LineCapStyle,
 	LineJoinStyle,
 	setLineJoin,
+	pushGraphicsState,
+	popGraphicsState,
+	concatTransformationMatrix,
 } from "pdf-lib";
 
-import type { Page, Stroke, Point, TextBlock } from "./rm-parser";
+import type { Page, Stroke, Point } from "./rm-parser";
 import { PenType } from "./rm-parser";
+import {
+	layoutTextBlock,
+	standardFaceFor,
+	BULLET_CENTER_X,
+	BULLET_CENTER_DY,
+	BULLET_RADIUS,
+	CHECKBOX_LEFT,
+	CHECKBOX_TOP_DY,
+	NUMBER_LEFT,
+	type FontFace,
+	type ListMarker,
+	type TextLayout,
+} from "./text-layout";
 
 // --- Constants ---
 
 export const RM_DEFAULT_WIDTH_PX = 1404;
 export const RM_DEFAULT_HEIGHT_PX = 1872;
 
-// reMarkable Paper Pro screen dimensions (pixels)
-export const RM_SCREEN_WIDTH_PX = 1620;
-export const RM_SCREEN_HEIGHT_PX = 2160;
-
 // Scale factor for stroke widths: maps .rm raw widths to PDF points.
 // Calibrated: 1404px → 514pt.
 export const SCALE = 514 / RM_DEFAULT_WIDTH_PX;
 
-// Coordinate scale for position mapping: maps screen pixels to PDF points.
-// The .rm coordinates sit 1:1 in screen pixel space (centered horizontally at x=810).
-// Reference PDF CTM confirms: 514/1620 = 0.317180616.
-export const COORD_SCALE = 514 / RM_SCREEN_WIDTH_PX;
+// Coordinate scale for position mapping: screen pixels to PDF points. The .rm
+// coordinates are screen pixels, centred horizontally on the page; reMarkable
+// exports at 227 px per inch, so its PDFs use the CTM 0.317180616 = 72/227.
+export const COORD_SCALE = 72 / 227;
 
 // Color map: index → {r, g, b} in 0–1 range
 // Values calibrated against reMarkable's own PDF export (reference_sheets/)
@@ -79,30 +91,6 @@ const PEN_STYLES: Record<number, PenStyle> = {
 	[PenType.CALLIGRAPHY]: { opacity: 1.0, isHighlighter: false },
 	[PenType.SHADER]: { opacity: 0.3, isHighlighter: true },
 };
-
-// Paragraph styles
-const STYLE_PLAIN = 1;
-const STYLE_HEADING = 2;
-const STYLE_BOLD = 3;
-const STYLE_BULLET = 4;
-const STYLE_BULLET2 = 5;
-const STYLE_CHECKBOX = 6;
-const STYLE_CHECKBOX_CHECKED = 7;
-const STYLE_NUMBERED = 10;
-
-interface FontSetting {
-	fontKey: typeof StandardFonts[keyof typeof StandardFonts];
-	fontSize: number;
-	lineHeight: number;
-}
-
-// Font sizes and line heights calibrated to match reMarkable's actual PDF export.
-// Validated against ground truth in reference_sheets/.
-const STYLE_FONTS: Record<number, FontSetting> = {
-	[STYLE_HEADING]: { fontKey: StandardFonts.HelveticaBold, fontSize: 18, lineHeight: 26 },
-	[STYLE_BOLD]: { fontKey: StandardFonts.HelveticaBold, fontSize: 13, lineHeight: 23 },
-};
-const DEFAULT_FONT: FontSetting = { fontKey: StandardFonts.Helvetica, fontSize: 10, lineHeight: 23 };
 
 // --- Helpers ---
 
@@ -157,136 +145,36 @@ function pointWidthPt(point: Point, penType: PenType): number {
 	}
 }
 
-function getFontSetting(style: number): FontSetting {
-	return STYLE_FONTS[style] ?? DEFAULT_FONT;
-}
-
-function sanitizeForWinAnsi(text: string): string {
-	// Replace Unicode characters that WinAnsi encoding can't handle
-	return text
-		.replace(/\u2028/g, "\n")  // LINE SEPARATOR → newline
-		.replace(/\u2029/g, "\n")  // PARAGRAPH SEPARATOR → newline
-		// Strip non-WinAnsi chars: every UTF-16 code unit above Latin-1 (U+00FF)
-		// except the bullet U+2022. Same set as the negated class [^\x00-\xFF\u2022].
-		.replace(/[\u0100-\u2021\u2023-\uffff]/g, "");
-}
-
-function wrapText(text: string, maxWidth: number, font: PDFFont, fontSize: number): string[] {
-	const words = text.split(" ");
-	const lines: string[] = [];
-	let currentLine = "";
-
-	for (const word of words) {
-		const test = (currentLine + " " + word).trim();
-		const w = font.widthOfTextAtSize(test, fontSize);
-		if (w <= maxWidth || !currentLine) {
-			currentLine = test;
-		} else {
-			lines.push(currentLine);
-			currentLine = word;
-		}
-	}
-	if (currentLine) lines.push(currentLine);
-	return lines.length > 0 ? lines : [""];
-}
-
-function getStylePrefix(style: number, _paraIndex: number): string {
-	switch (style) {
-		case STYLE_BULLET: return "  \u2022 ";
-		case STYLE_BULLET2: return "      \u2022 ";
-		case STYLE_CHECKBOX: return "[ ] ";
-		case STYLE_CHECKBOX_CHECKED: return "[x] ";
-		case STYLE_NUMBERED: return "1. ";
-		default: return "";
-	}
-}
-
-function isBoldStyle(style: number): boolean {
-	return style === STYLE_HEADING || style === STYLE_BOLD;
-}
-
-function computeTextBlockHeightPt(
-	tb: TextBlock,
-	font: PDFFont,
-	boldFont: PDFFont
-): number {
-	const blockWidthPt = tb.width * COORD_SCALE;
-	const paragraphs = sanitizeForWinAnsi(tb.text).split("\n");
-	let totalHeight = 0;
-	let charOffset = 0;
-
-	for (let pi = 0; pi < paragraphs.length; pi++) {
-		const para = paragraphs[pi];
-		const style = tb.paragraphStyles.get(charOffset) ?? STYLE_PLAIN;
-		const setting = getFontSetting(style);
-		const activeFont = isBoldStyle(style) ? boldFont : font;
-		const prefix = getStylePrefix(style, pi);
-
-		if (para.trim()) {
-			const lines = wrapText(prefix + para, blockWidthPt, activeFont, setting.fontSize);
-			totalHeight += setting.lineHeight * lines.length;
-		} else {
-			totalHeight += setting.lineHeight;
-		}
-		charOffset += para.length + 1;
-	}
-	return totalHeight;
-}
-
 /**
- * Lowest point reached by this page's typed text, expressed in the SAME raw-Y
- * coordinate basis as stroke points so it can be compared directly against the
- * stroke maxY when deciding how tall the rendered page must be.
- *
- * A text block starts at `tb.posY` and grows downward by `computeTextBlockHeightPt`
- * PDF points; converting that height back into raw-Y units is `/ COORD_SCALE`,
- * mirroring `toPdf()` (py = pageHeightPt - rawY * COORD_SCALE). Returns 0 when
- * there is no text, so it can never shrink a page.
+ * Lowest point reached by this page's typed text, in the same raw-Y units as
+ * stroke points (screen px from the page top), so it can be compared with the
+ * strokes' maxY when deciding how tall the page must be. Returns 0 when there
+ * is no visible text, so it can never shrink a page.
  */
-export async function computeTextBlocksBottomRawY(page: Page): Promise<number> {
-	if (!page.textBlocks || page.textBlocks.length === 0) return 0;
-	try {
-		const doc = await PDFDocument.create();
-		const font = await doc.embedFont(StandardFonts.Helvetica);
-		const boldFont = await doc.embedFont(StandardFonts.HelveticaBold);
-		let maxBottom = 0;
-		for (const tb of page.textBlocks) {
-			if (!tb.text.trim()) continue;
-			const heightPt = computeTextBlockHeightPt(tb, font, boldFont);
-			const bottomRawY = tb.posY + heightPt / COORD_SCALE;
-			if (bottomRawY > maxBottom) maxBottom = bottomRawY;
-		}
-		return maxBottom;
-	} catch {
-		// Height prediction is best-effort; never block conversion on it.
-		return 0;
+export function computeTextBlocksBottomRawY(page: Page): number {
+	let bottom = 0;
+	for (const tb of page.textBlocks) {
+		if (!tb.text.trim()) continue;
+		bottom = Math.max(bottom, layoutTextBlock(tb, page.width).bottom);
 	}
+	return bottom;
 }
 
 // --- Page geometry ---
 
 interface PageGeometry {
 	xOffset: number;
-	yOffset: number;
 	pageWidthPt: number;
 	pageHeightPt: number;
 }
 
-function computePageGeometry(
-	page: Page,
-	_font: PDFFont,
-	_boldFont: PDFFont
-): PageGeometry {
-	// .rm X coordinates are center-origin (-702..+702).
-	// In screen space they sit at x + 810 (half of 1620 screen width).
-	const halfScreenWidth = RM_SCREEN_WIDTH_PX / 2; // 810
-
+function computePageGeometry(page: Page): PageGeometry {
+	// .rm X coordinates are centre-origin; the page is page.width px wide.
+	// reMarkable rounds the page box to whole points (514 x 685 on Paper Pro).
 	return {
-		xOffset: halfScreenWidth,
-		yOffset: 0,
-		// Page dimensions stay the same (514 x 685.3pt for standard pages)
-		pageWidthPt: RM_SCREEN_WIDTH_PX * COORD_SCALE, // 514pt
-		pageHeightPt: page.height * SCALE, // 1872 * 514/1404 = 685.3pt
+		xOffset: page.width / 2,
+		pageWidthPt: Math.round(page.width * COORD_SCALE),
+		pageHeightPt: Math.round(page.height * COORD_SCALE),
 	};
 }
 
@@ -297,7 +185,7 @@ function toPdf(
 ): { px: number; py: number } {
 	return {
 		px: (x + geo.xOffset) * COORD_SCALE,
-		py: geo.pageHeightPt - (y - geo.yOffset) * COORD_SCALE,
+		py: geo.pageHeightPt - y * COORD_SCALE,
 	};
 }
 
@@ -393,50 +281,95 @@ async function renderHighlighterStroke(
 	});
 }
 
-async function renderTextBlock(
+type FontCache = Map<StandardFonts, PDFFont>;
+
+async function embedLayoutFonts(doc: PDFDocument, layouts: TextLayout[], fonts: FontCache): Promise<void> {
+	const faces: FontFace[] = [];
+	for (const layout of layouts) {
+		for (const line of layout.lines) for (const run of line.runs) faces.push(run.face);
+		for (const marker of layout.markers) faces.push(marker.face);
+	}
+	for (const face of faces) {
+		const name = standardFaceFor(face).font;
+		if (!fonts.has(name)) fonts.set(name, await doc.embedFont(name));
+	}
+}
+
+// Draw `text` with its left edge at x, stretched horizontally by the face's
+// width scale so it takes the width reMarkable's own font would.
+function drawScaledText(
 	pdfPage: PDFPage,
-	tb: TextBlock,
+	text: string,
+	face: FontFace,
+	xPx: number,
+	baselinePx: number,
 	geo: PageGeometry,
-	font: PDFFont,
-	boldFont: PDFFont,
-): Promise<void> {
-	if (!tb.text.trim()) return;
+	fonts: FontCache
+): void {
+	if (!text.trim()) return;
+	const std = standardFaceFor(face);
+	const font = fonts.get(std.font);
+	if (!font) return;
+	const x = xPx * COORD_SCALE;
+	pdfPage.pushOperators(pushGraphicsState(), concatTransformationMatrix(std.widthScale, 0, 0, 1, x * (1 - std.widthScale), 0));
+	pdfPage.drawText(text, {
+		x,
+		y: geo.pageHeightPt - baselinePx * COORD_SCALE,
+		size: face.size * COORD_SCALE,
+		font,
+		color: rgb(0, 0, 0),
+	});
+	pdfPage.pushOperators(popGraphicsState());
+}
 
-	const { px: blockX } = toPdf(tb.posX, tb.posY, geo);
-	const blockWidthPt = tb.width * COORD_SCALE;
+function renderListMarker(pdfPage: PDFPage, marker: ListMarker, geo: PageGeometry, fonts: FontCache): void {
+	const black = rgb(0, 0, 0);
+	if (marker.kind === "bullet") {
+		pdfPage.drawCircle({
+			x: (marker.x + BULLET_CENTER_X) * COORD_SCALE,
+			y: geo.pageHeightPt - (marker.baseline + BULLET_CENTER_DY) * COORD_SCALE,
+			size: BULLET_RADIUS * COORD_SCALE,
+			color: black,
+		});
+		return;
+	}
+	if (marker.kind === "number") {
+		drawScaledText(pdfPage, marker.label ?? "", marker.face, marker.x + NUMBER_LEFT, marker.baseline, geo, fonts);
+		return;
+	}
+	// reMarkable's checkbox: a 32px square with its top-right and bottom-left
+	// corners cut, a 2px border on the left and top and 6px on the right and
+	// bottom. Points are in px from the box's top-left corner; the hole is
+	// listed in the opposite direction so the nonzero fill leaves it empty.
+	const left = marker.x + CHECKBOX_LEFT;
+	const top = marker.baseline + CHECKBOX_TOP_DY;
+	const svgPath = (pts: number[][], close: boolean) =>
+		pts
+			.map(([dx, dy], i) => `${i === 0 ? "M" : "L"} ${((left + dx) * COORD_SCALE).toFixed(3)} ${((top + dy) * COORD_SCALE).toFixed(3)}`)
+			.join(" ") + (close ? " Z" : "");
+	const outer = [[28, 0], [32, 4], [32, 32], [4, 32], [0, 28], [0, 0]];
+	const hole = [[2, 2], [2, 26], [26, 26], [26, 2]];
+	pdfPage.drawSvgPath(`${svgPath(outer, true)} ${svgPath(hole, true)}`, { x: 0, y: geo.pageHeightPt, color: black, borderWidth: 0 });
+	if (marker.kind === "checkbox-checked") {
+		// No reference export has a ticked box yet, so the tick is approximate.
+		pdfPage.drawSvgPath(svgPath([[7, 15], [12, 21], [23, 8]], false), {
+			x: 0,
+			y: geo.pageHeightPt,
+			borderColor: black,
+			borderWidth: 3 * COORD_SCALE,
+			borderLineCap: LineCapStyle.Round,
+		});
+	}
+}
 
-	const sanitized = sanitizeForWinAnsi(tb.text);
-	const paragraphs = sanitized.split("\n");
-
-	// Render ALL paragraphs at the text block's actual posY.
-	// Leading empty paragraphs are intentional — they position the text vertically.
-	let cursorY = toPdf(0, tb.posY, geo).py;
-	let charOffset = 0;
-
-	for (let pi = 0; pi < paragraphs.length; pi++) {
-		const para = paragraphs[pi];
-		const style = tb.paragraphStyles.get(charOffset) ?? STYLE_PLAIN;
-		const setting = getFontSetting(style);
-		const activeFont = isBoldStyle(style) ? boldFont : font;
-		const prefix = getStylePrefix(style, pi);
-
-		if (para.trim()) {
-			const lines = wrapText(prefix + para, blockWidthPt, activeFont, setting.fontSize);
-			for (const line of lines) {
-				cursorY -= setting.lineHeight;
-				pdfPage.drawText(line, {
-					x: blockX,
-					y: cursorY,
-					size: setting.fontSize,
-					font: activeFont,
-					color: rgb(0, 0, 0),
-				});
-			}
-		} else {
-			cursorY -= setting.lineHeight;
+function renderTextLayout(pdfPage: PDFPage, layout: TextLayout, geo: PageGeometry, fonts: FontCache): void {
+	for (const line of layout.lines) {
+		for (const run of line.runs) {
+			drawScaledText(pdfPage, run.text, run.face, run.x, line.baseline, geo, fonts);
 		}
-
-		charOffset += para.length + 1;
+	}
+	for (const marker of layout.markers) {
+		renderListMarker(pdfPage, marker, geo, fonts);
 	}
 }
 
@@ -448,10 +381,7 @@ export async function renderPageToPdf(
 ): Promise<Uint8Array> {
 	const doc = await PDFDocument.create();
 
-	const font = await doc.embedFont(StandardFonts.Helvetica);
-	const boldFont = await doc.embedFont(StandardFonts.HelveticaBold);
-
-	const geo = computePageGeometry(page, font, boldFont);
+	const geo = computePageGeometry(page);
 	const pdfPage = doc.addPage([geo.pageWidthPt, geo.pageHeightPt]);
 
 	const extGStates = new Map<number, string>();
@@ -475,9 +405,12 @@ export async function renderPageToPdf(
 		}
 	}
 
-	// Render text blocks
-	for (const tb of page.textBlocks) {
-		await renderTextBlock(pdfPage, tb, geo, font, boldFont);
+	// Render typed text, laid out the way reMarkable's export does
+	const layouts = page.textBlocks.filter((tb) => tb.text.trim()).map((tb) => layoutTextBlock(tb, page.width));
+	const fonts: FontCache = new Map();
+	await embedLayoutFonts(doc, layouts, fonts);
+	for (const layout of layouts) {
+		renderTextLayout(pdfPage, layout, geo, fonts);
 	}
 
 	const annotationBytes = await doc.save();

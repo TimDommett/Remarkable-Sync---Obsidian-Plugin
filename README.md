@@ -19,7 +19,7 @@ If you find this plugin useful, please consider [supporting its development](htt
 - **Direct Cloud Sync** - connects to reMarkable Cloud API
 - **High-fidelity PDF rendering** - all 9 pen types with calibrated colors, widths, and opacity
 - **Full color support** - 14 colors including shader and highlighter
-- **Text rendering** - paragraph styles (headings, bold, bullets, checkboxes, numbered lists)
+- **Text rendering** - typed text laid out like reMarkable's own export: paragraph styles (headings, subheadings, bullets, checkboxes, numbered lists), bold and italic, and drawings that stay attached to the text
 - **Layered drawing support** - preserves layer ordering
 - **Extended pages** - vertically scrolled pages rendered correctly
 - **Incremental sync** - only downloads changed documents
@@ -175,8 +175,9 @@ npx tsx re-render.ts                   # Re-render .rm files and compare output
 ### Architecture notes
 
 - **`FileOps` interface** abstracts file I/O so the same core code works in both Node.js (CLI) and Obsidian (plugin)
-- **reMarkable v6 .rm format** is parsed from binary with zero dependencies — see `rm-parser.ts`
-- **Coordinate mapping** converts .rm canvas coordinates (1404x1872, centered X) to PDF points (514pt wide)
+- **reMarkable v6 .rm format** is parsed from binary — see `rm-parser.ts`
+- **Coordinate mapping** converts .rm screen coordinates (centred X) to PDF points at reMarkable's 227 px per inch, on the paper size the file records: 1620x2160 px on Paper Pro (514x685 pt), 1404x1872 px on reMarkable 1/2
+- **Typed text** is laid out in `text-layout.ts` with reMarkable's line and paragraph spacing, measured from its own PDF exports. reMarkable's fonts are proprietary, so text is drawn in Helvetica and Times, stretched to the same average width
 - **CRDT text** is decoded with topological sorting for correct character ordering
 - Runtime dependency: `pdf-lib` (PDF creation), bundled into the plugin; reMarkable archives are read directly without a ZIP library
 

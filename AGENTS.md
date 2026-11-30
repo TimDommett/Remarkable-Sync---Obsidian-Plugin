@@ -29,7 +29,8 @@ src/
   cloud-client.ts        # reMarkable Cloud API client (auth + sync v3 protocol)
   sync-manager.ts        # Sync orchestration, incremental state, sync logging
   document-converter.ts  # reMarkable archive -> PDF pipeline (pdf-lib)
-  rm-parser.ts           # Binary .rm v6 format parser (strokes + CRDT text), zero deps
+  rm-parser.ts           # Binary .rm v6 format parser (strokes + CRDT text, paper size)
+  text-layout.ts         # Typed-text layout matching reMarkable's export (also anchors strokes)
   pdf-renderer.ts        # Page -> PDF rendering via pdf-lib (calibrated colors/widths)
   settings.ts            # Settings tab UI (getSettingDefinitions() for 1.13+, display() fallback)
   token-migration.ts     # One-time move of the auth token from ~/.remarkable-sync into local storage
@@ -84,11 +85,13 @@ tsconfig.json
 
 ## Rendering fidelity — handle with care
 
-`pdf-renderer.ts`, `rm-parser.ts`, and the coordinate/scale constants are
-**calibrated against real reMarkable PDF exports** in `reference_sheets/`.
-Colors, pen widths, opacity, font sizes, and the coordinate mapping
-(`.rm` canvas `1404x1872`, center-origin X → `514pt`-wide PDF) are tuned to match
-ground truth. If you touch any of this:
+`pdf-renderer.ts`, `rm-parser.ts`, `text-layout.ts` and the coordinate/scale
+constants are **calibrated against real reMarkable PDF exports** in
+`reference_sheets/`. Colors, pen widths, opacity, the text styles (font sizes,
+line pitch, paragraph spacing, list markers) and the coordinate mapping
+(screen px, centre-origin X, 72/227 pt per px on the paper size the file records)
+are tuned to match ground truth; `src/text-layout.test.ts` pins the text
+positions measured from `reference_sheets/Text.pdf`. If you touch any of this:
 
 1. Re-render and compare against `reference_sheets/` before/after.
 2. Use the comparison tooling: `npx tsx re-render.ts`,
