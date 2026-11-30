@@ -2,7 +2,7 @@ import { FileSystemAdapter, Notice, Plugin, TFile, normalizePath, requestUrl } f
 import { homedir } from "os";
 import { RemarkableSyncSettings, DEFAULT_SETTINGS, RemarkableSyncSettingTab } from "./settings";
 import { RemarkableCloudClient, type FileOps, type FetchFn } from "./cloud-client";
-import { SyncManager, parseFolderList, firstAutoSyncDelay } from "./sync-manager";
+import { SyncManager, parseFolderList, firstAutoSyncDelay, AUTO_SYNC_CHECK_MS } from "./sync-manager";
 import { SYNC_INTERVALS, SYNC_LOG_FILENAME } from "./constants";
 import { TOKEN_STORAGE_KEY, migrateLegacyToken } from "./token-migration";
 
@@ -10,7 +10,7 @@ export default class RemarkableSyncPlugin extends Plugin {
 	settings: RemarkableSyncSettings = DEFAULT_SETTINGS;
 	private client!: RemarkableCloudClient;
 	private syncIntervalId: number | null = null;
-	private syncTimeoutId: number | null = null;
+	private nextAutoSyncAt = 0;
 	private statusBarItem: HTMLElement | null = null;
 	private ribbonIconEl: HTMLElement | null = null;
 	private isSyncing = false;
@@ -380,23 +380,19 @@ export default class RemarkableSyncPlugin extends Plugin {
 		const intervalMs = SYNC_INTERVALS[this.settings.syncIntervalLabel];
 		if (!intervalMs || intervalMs <= 0) return;
 		// The first run is timed from the last sync, then every interval after.
-		const firstDelay = firstAutoSyncDelay(intervalMs, this.settings.lastSyncTime, Date.now());
-		this.syncTimeoutId = window.setTimeout(() => {
-			this.syncTimeoutId = null;
+		// Due times are checked against the wall clock every minute: timers pause
+		// while the computer sleeps, so a plain 24-hour timer could slip by days.
+		this.nextAutoSyncAt = Date.now() + firstAutoSyncDelay(intervalMs, this.settings.lastSyncTime, Date.now());
+		this.syncIntervalId = window.setInterval(() => {
+			if (Date.now() < this.nextAutoSyncAt) return;
+			this.nextAutoSyncAt = Date.now() + intervalMs;
 			// runSync reports its own failures via Notice; nothing to await here.
 			void this.runSync();
-			this.syncIntervalId = window.setInterval(() => {
-				void this.runSync();
-			}, intervalMs);
-			this.registerInterval(this.syncIntervalId);
-		}, firstDelay);
+		}, AUTO_SYNC_CHECK_MS);
+		this.registerInterval(this.syncIntervalId);
 	}
 
 	private stopAutoSync(): void {
-		if (this.syncTimeoutId !== null) {
-			window.clearTimeout(this.syncTimeoutId);
-			this.syncTimeoutId = null;
-		}
 		if (this.syncIntervalId !== null) {
 			window.clearInterval(this.syncIntervalId);
 			this.syncIntervalId = null;

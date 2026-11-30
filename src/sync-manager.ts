@@ -123,6 +123,8 @@ export type ProgressCallback = (message: string) => void;
 
 // Shortest wait before an overdue auto-sync, so startup isn't slowed down.
 export const AUTO_SYNC_MIN_DELAY_MS = 60 * 1000;
+// How often the plugin checks whether an auto-sync is due.
+export const AUTO_SYNC_CHECK_MS = 60 * 1000;
 
 /**
  * How long to wait before the first auto-sync. Counting from the last sync
