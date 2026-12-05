@@ -4,7 +4,7 @@
  * Covers two regression areas:
  *   - Content-driven page-height extension (long / vertically-scrolled pages
  *     were clipped because extension was gated behind optional metadata and
- *     ignored typed text).
+ *     ignored typed text). A long page now ends where reMarkable's export does.
  *   - Conversion of un-annotated imported PDFs (issue #16), which used to fail
  *     the whole document with "Can't embed page with missing Contents".
  *
@@ -13,13 +13,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { PDFDocument } from "pdf-lib";
-import { convertDocument, extendPageHeightForContent } from "./document-converter";
+import {
+	convertDocument,
+	extendPageHeightForContent,
+	matchBlankPagesToNeighbours,
+	CONTENT_BOTTOM_MARGIN_PX,
+} from "./document-converter";
 import { computeTextBlocksBottomRawY } from "./pdf-renderer";
 import type { Page, Stroke, TextBlock } from "./rm-parser";
 
 const DEFAULT_HEIGHT = 1872;
-// A page is extended only when maxY * 0.885 exceeds DEFAULT_HEIGHT * 1.05.
-const THRESHOLD_MAX_Y = (DEFAULT_HEIGHT * 1.05) / 0.885; // ≈ 2221
+// A long page ends this far below its lowest content (reMarkable's export).
+const MARGIN = CONTENT_BOTTOM_MARGIN_PX;
 
 function strokeReachingY(maxY: number): Stroke {
 	return {
@@ -34,8 +39,8 @@ function strokeReachingY(maxY: number): Stroke {
 	};
 }
 
-// A text block of `lines` single-word lines (no wrapping, so the rendered line
-// count is deterministic regardless of glyph widths) anchored at `posY`.
+// A text block of `lines` single-word paragraphs (no wrapping, so the rendered
+// line count is deterministic regardless of glyph widths) anchored at `posY`.
 function textBlockAt(posY: number, lines: number, text?: string): TextBlock {
 	return {
 		text: text ?? Array.from({ length: lines }, () => "x").join("\n"),
@@ -59,92 +64,107 @@ function makePage(opts: { strokeMaxY?: number; textBlocks?: TextBlock[] }): Page
 	};
 }
 
-// --- Stroke-driven extension (existing behaviour, now async) ---
+// --- Stroke-driven extension ---
 
-test("normal-height content leaves the page height unchanged", async () => {
+test("content on the paper leaves the page height unchanged", () => {
 	const page = makePage({ strokeMaxY: 1500 });
-	await extendPageHeightForContent(page);
+	extendPageHeightForContent(page);
 	assert.equal(page.height, DEFAULT_HEIGHT);
 });
 
-test("long page (no verticalScroll metadata) is extended so content isn't clipped", async () => {
-	const maxY = 3000;
-	assert.ok(maxY > THRESHOLD_MAX_Y, "test fixture must exceed the extension threshold");
-	const page = makePage({ strokeMaxY: maxY });
-	await extendPageHeightForContent(page);
-	assert.equal(page.height, maxY * 0.885);
-	assert.ok(page.height > DEFAULT_HEIGHT, "long page must be taller than the default");
+test("long page (no verticalScroll metadata) is extended so content isn't clipped", () => {
+	const page = makePage({ strokeMaxY: 3000 });
+	extendPageHeightForContent(page);
+	assert.equal(page.height, Math.ceil(3000 + MARGIN));
 });
 
-test("content just past the screen but under the threshold is not extended", async () => {
-	// 2000 * 0.885 = 1770, which is below DEFAULT_HEIGHT * 1.05 (= 1965.6).
-	const page = makePage({ strokeMaxY: 2000 });
-	assert.ok(2000 < THRESHOLD_MAX_Y);
-	await extendPageHeightForContent(page);
+test("content just inside the paper's bottom edge is not extended", () => {
+	const page = makePage({ strokeMaxY: DEFAULT_HEIGHT - 1 });
+	extendPageHeightForContent(page);
 	assert.equal(page.height, DEFAULT_HEIGHT);
 });
 
-test("a page with no strokes or text keeps the default height", async () => {
+test("a page with no strokes or text keeps the default height", () => {
 	const page = makePage({});
-	await extendPageHeightForContent(page);
+	extendPageHeightForContent(page);
 	assert.equal(page.height, DEFAULT_HEIGHT);
 });
 
-// --- Typed-text-driven extension (the new fix) ---
+// --- Typed-text-driven extension ---
 
-test("typed text below the strokes extends the page so it isn't clipped", async () => {
+test("typed text below the strokes extends the page so it isn't clipped", () => {
 	// Strokes end well within a normal page; a long text block sits below them.
 	const tb = textBlockAt(1800, 12);
 	const page = makePage({ strokeMaxY: 1500, textBlocks: [tb] });
 
-	const textBottom = await computeTextBlocksBottomRawY(page);
-	assert.ok(
-		textBottom > THRESHOLD_MAX_Y,
-		"fixture: text must extend past the threshold the strokes don't reach"
-	);
+	const textBottom = computeTextBlocksBottomRawY(page);
+	assert.ok(textBottom > DEFAULT_HEIGHT, "fixture: text must run past the paper");
 	assert.ok(textBottom > 1500, "fixture: text must extend below the strokes");
 
-	await extendPageHeightForContent(page);
+	extendPageHeightForContent(page);
 	// Height is driven by the (lower) text bottom, not the strokes.
-	assert.ok(Math.abs(page.height - textBottom * 0.885) < 1e-6);
-	assert.ok(page.height > DEFAULT_HEIGHT, "mixed text+drawing page must grow to fit the text");
+	assert.equal(page.height, Math.ceil(textBottom + MARGIN));
 });
 
-test("text extent is honoured even when strokes already trigger extension", async () => {
-	// Strokes already exceed the threshold, but the text reaches even lower —
-	// the page must grow to the text, proving text isn't dropped once strokes
-	// alone would extend the page.
+test("text extent is honoured even when strokes already extend the page", () => {
+	// Strokes already run past the paper, but the text reaches even lower — the
+	// page must grow to the text, proving text isn't dropped once strokes alone
+	// would extend the page.
 	const tb = textBlockAt(2600, 4);
 	const page = makePage({ strokeMaxY: 2300, textBlocks: [tb] });
 
-	const textBottom = await computeTextBlocksBottomRawY(page);
+	const textBottom = computeTextBlocksBottomRawY(page);
 	assert.ok(textBottom > 2300, "fixture: text must reach below the strokes");
 
-	await extendPageHeightForContent(page);
-	assert.ok(Math.abs(page.height - textBottom * 0.885) < 1e-6);
+	extendPageHeightForContent(page);
+	assert.equal(page.height, Math.ceil(textBottom + MARGIN));
 });
 
-test("short typed text near the top neither shrinks nor extends a normal page", async () => {
-	const tb = textBlockAt(234, 3); // a few lines near the default text anchor
+test("short typed text near the top neither shrinks nor extends a normal page", () => {
+	const tb = textBlockAt(234, 3); // a few lines at the default text position
 	const page = makePage({ textBlocks: [tb] });
 
-	const textBottom = await computeTextBlocksBottomRawY(page);
-	assert.ok(textBottom < THRESHOLD_MAX_Y, "fixture: short text must stay under the threshold");
+	const textBottom = computeTextBlocksBottomRawY(page);
+	assert.ok(textBottom < DEFAULT_HEIGHT, "fixture: short text must stay on the paper");
 
-	await extendPageHeightForContent(page);
+	extendPageHeightForContent(page);
 	assert.equal(page.height, DEFAULT_HEIGHT);
 });
 
-test("empty / whitespace-only text blocks are ignored", async () => {
-	// Anchored very low, but with no real content — must contribute nothing,
-	// mirroring renderTextBlock's `if (!tb.text.trim()) return`.
+test("empty / whitespace-only text blocks are ignored", () => {
+	// Placed very low, but with no visible content — must contribute nothing.
 	const tb = textBlockAt(3000, 0, "   \n  ");
 	const page = makePage({ textBlocks: [tb] });
 
-	assert.equal(await computeTextBlocksBottomRawY(page), 0);
+	assert.equal(computeTextBlocksBottomRawY(page), 0);
 
-	await extendPageHeightForContent(page);
+	extendPageHeightForContent(page);
 	assert.equal(page.height, DEFAULT_HEIGHT);
+});
+
+// --- Pages without a .rm file ---
+
+test("a blank page takes the paper size of its neighbours", () => {
+	const paperPro = (): Page => ({ ...makePage({}), width: 1620, height: 2160, paperHeight: 2160 });
+	const rm2 = (): Page => ({ ...makePage({}), width: 1404, height: 1872, paperHeight: 1872 });
+	const long = (): Page => ({ ...makePage({}), width: 1620, height: 3000, paperHeight: 2160 });
+	const blank = (): Page => makePage({}); // what the converter makes for a page with no .rm
+
+	// Before it wins; a long neighbour lends its paper, not its extended height.
+	const pages = [long(), blank(), rm2(), blank()];
+	matchBlankPagesToNeighbours(pages, new Set([1, 3]));
+	assert.deepEqual([pages[1].width, pages[1].height], [1620, 2160]);
+	assert.deepEqual([pages[3].width, pages[3].height], [1404, 1872]);
+
+	// A leading blank page looks after itself.
+	const leading = [blank(), paperPro()];
+	matchBlankPagesToNeighbours(leading, new Set([0]));
+	assert.deepEqual([leading[0].width, leading[0].height], [1620, 2160]);
+
+	// No drawn page at all: Paper Pro paper, as these pages rendered before.
+	const none = [blank(), blank()];
+	matchBlankPagesToNeighbours(none, new Set([0, 1]));
+	assert.deepEqual([none[1].width, none[1].height], [1620, 2160]);
 });
 
 // --- Un-annotated imported PDFs (issue #16) ---

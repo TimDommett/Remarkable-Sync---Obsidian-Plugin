@@ -37,12 +37,14 @@ export class SyncState {
 		try {
 			const data = await fileOps.readFile(stateFile);
 			if (!data) return state;
-			const parsed = JSON.parse(data);
+			const parsed = JSON.parse(data) as { last_sync?: string | null; synced_docs?: unknown };
 			state.lastSync = parsed.last_sync ?? null;
 			const docs = parsed.synced_docs;
 			// Guard against hand-edited/corrupt state: anything but a plain object resets.
 			state.syncedDocs =
-				docs && typeof docs === "object" && !Array.isArray(docs) ? docs : {};
+				docs && typeof docs === "object" && !Array.isArray(docs)
+					? (docs as Record<string, SyncedDocInfo>)
+					: {};
 		} catch {
 			// No state file or invalid JSON
 		}
@@ -119,12 +121,30 @@ export function isInExcludedFolder(docPath: string, excluded: string[]): boolean
 
 export type ProgressCallback = (message: string) => void;
 
+// Shortest wait before an overdue auto-sync, so startup isn't slowed down.
+export const AUTO_SYNC_MIN_DELAY_MS = 60 * 1000;
+// How often the plugin checks whether an auto-sync is due.
+export const AUTO_SYNC_CHECK_MS = 60 * 1000;
+
+/**
+ * How long to wait before the first auto-sync. Counting from the last sync
+ * rather than from startup means long intervals (daily) still run when
+ * Obsidian isn't left open for the whole interval: an overdue sync runs a
+ * minute after startup.
+ */
+export function firstAutoSyncDelay(intervalMs: number, lastSyncIso: string, nowMs: number): number {
+	const last = Date.parse(lastSyncIso);
+	const sinceLast = Number.isNaN(last) ? intervalMs : nowMs - last;
+	return Math.min(intervalMs, Math.max(AUTO_SYNC_MIN_DELAY_MS, intervalMs - sinceLast));
+}
+
 // --- Sync manager ---
 
 export interface SyncOptions {
 	folderFilter?: string;
 	/** reMarkable folder paths whose documents (including subfolders) are skipped. */
 	excludedFolders?: string[];
+	/** Re-download, re-render and rewrite every document, even unchanged ones. */
 	force?: boolean;
 	dryRun?: boolean;
 	subfolder?: string;
@@ -263,7 +283,7 @@ export class SyncManager {
 			}
 
 			try {
-				await this.syncDocument(client, doc, docPath, progress);
+				await this.syncDocument(client, doc, docPath, progress, opts.force ?? false);
 				results.synced.push(docPath);
 				progress(`[OK] Synced: ${docPath}`);
 			} catch (e) {
@@ -339,7 +359,8 @@ export class SyncManager {
 		client: RemarkableCloudClient,
 		doc: DocumentMetadata,
 		docPath: string,
-		progress: ProgressCallback
+		progress: ProgressCallback,
+		force: boolean
 	): Promise<void> {
 		progress(`Downloading: ${docPath}...`);
 		const zipData = await client.downloadDocument(doc.id);
@@ -360,8 +381,10 @@ export class SyncManager {
 		const previous = this.state.syncedDocs[doc.id];
 
 		// Metadata-only changes re-render the same bytes; skip the write to spare
-		// vault watchers (Obsidian Sync, backups) a spurious mtime bump.
+		// vault watchers (Obsidian Sync, backups) a spurious mtime bump. A forced
+		// full re-sync replaces every file regardless.
 		const unchanged =
+			!force &&
 			previous?.hash === hash &&
 			previous?.path === relativePath &&
 			(await this.fileOps.exists(outputPath));

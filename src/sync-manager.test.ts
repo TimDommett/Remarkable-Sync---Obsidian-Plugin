@@ -8,7 +8,15 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SyncManager, SyncState, isInExcludedFolder, parseFolderList } from "./sync-manager";
+import {
+	SyncManager,
+	SyncState,
+	isInExcludedFolder,
+	parseFolderList,
+	firstAutoSyncDelay,
+	AUTO_SYNC_MIN_DELAY_MS,
+} from "./sync-manager";
+import { SYNC_INTERVALS } from "./constants";
 import type { DocumentMetadata, FileOps, RemarkableCloudClient } from "./cloud-client";
 
 /** In-memory FileOps that records all writes (binary writes also logged by path). */
@@ -311,6 +319,27 @@ test("a re-render that produces identical bytes skips the vault write", async ()
 	assert.equal(binaryWrites.length, 1, "identical PDF must not be rewritten");
 });
 
+test("a forced re-sync re-downloads unchanged documents and replaces their PDFs", async () => {
+	const { ops, binaryWrites } = memoryFileOps();
+	const manager = new SyncManager("/vault", "reMarkable", ops, new SyncState());
+	const client = successClient([doc("doc-1", "Notes", 1, "hash-1")]);
+
+	await manager.sync(client, { writeLog: false });
+	assert.equal(binaryWrites.length, 1);
+
+	// Nothing changed on the reMarkable: a normal sync skips the document...
+	const normal = await manager.sync(client, { writeLog: false });
+	assert.equal(normal.skipped.length, 1);
+	assert.equal(binaryWrites.length, 1);
+
+	// ...while "Re-sync everything" re-renders it and writes the PDF again, so
+	// files made by an older version of the plugin get replaced.
+	const forced = await manager.sync(client, { writeLog: false, force: true });
+	assert.equal(forced.synced.length, 1);
+	assert.equal(forced.skipped.length, 0);
+	assert.equal(binaryWrites.length, 2, "forced re-sync must rewrite the PDF");
+});
+
 test("a renamed document moves its PDF instead of leaving a duplicate", async () => {
 	const { ops, files } = memoryFileOps();
 	const manager = new SyncManager("/vault", "reMarkable", ops, new SyncState());
@@ -407,4 +436,28 @@ test("sync skips documents inside excluded folders and their subfolders", async 
 
 	const attempted = results.errorDetails.map((e) => e.docId).sort();
 	assert.deepEqual(attempted, ["d-root", "d-work"]);
+});
+
+// --- Auto-sync timing ---
+
+test("daily auto-sync is timed from the last sync, so restarts don't postpone it", () => {
+	const day = SYNC_INTERVALS["Daily"];
+	assert.equal(day, 24 * 60 * 60 * 1000);
+	const now = Date.parse("2026-11-30T12:00:00Z");
+	// Last synced 20 hours ago: the next run is due in 4 hours, not 24.
+	assert.equal(firstAutoSyncDelay(day, "2026-11-29T16:00:00Z", now), 4 * 60 * 60 * 1000);
+	// Overdue (two days ago) or never synced: run a minute after startup.
+	assert.equal(firstAutoSyncDelay(day, "2026-11-28T12:00:00Z", now), AUTO_SYNC_MIN_DELAY_MS);
+	assert.equal(firstAutoSyncDelay(day, "", now), AUTO_SYNC_MIN_DELAY_MS);
+	// A clock that went backwards never waits longer than one interval.
+	assert.equal(firstAutoSyncDelay(day, "2026-12-05T12:00:00Z", now), day);
+});
+
+test("short auto-sync intervals keep their timing", () => {
+	const five = SYNC_INTERVALS["Every 5 minutes"];
+	const now = Date.parse("2026-11-30T12:00:00Z");
+	// Synced 2 minutes ago: next run in 3 minutes.
+	assert.equal(firstAutoSyncDelay(five, "2026-11-30T11:58:00Z", now), 3 * 60 * 1000);
+	// Synced just now: a full interval.
+	assert.equal(firstAutoSyncDelay(five, "2026-11-30T12:00:00Z", now), five);
 });
