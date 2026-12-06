@@ -402,6 +402,9 @@ export default class RemarkableSyncPlugin extends Plugin {
 		this.nextAutoSyncAt = Date.now() + firstAutoSyncDelay(intervalMs, this.settings.lastSyncTime, Date.now());
 		this.syncIntervalId = window.setInterval(() => {
 			if (Date.now() < this.nextAutoSyncAt) return;
+			// Just after waking the network can still be down: wait for it rather
+			// than fail and skip a whole interval.
+			if (navigator.onLine === false) return;
 			this.nextAutoSyncAt = Date.now() + intervalMs;
 			// runSync reports its own failures via Notice; nothing to await here.
 			void this.runSync();
