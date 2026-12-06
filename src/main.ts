@@ -4,7 +4,7 @@ import { RemarkableSyncSettings, DEFAULT_SETTINGS, RemarkableSyncSettingTab } fr
 import { RemarkableCloudClient, type FileOps, type FetchFn } from "./cloud-client";
 import { SyncManager, parseFolderList, firstAutoSyncDelay, AUTO_SYNC_CHECK_MS } from "./sync-manager";
 import { SYNC_INTERVALS, SYNC_LOG_FILENAME } from "./constants";
-import { TOKEN_STORAGE_KEY, migrateLegacyToken } from "./token-migration";
+import { RECONNECT_NOTICE_KEY, TOKEN_STORAGE_KEY, migrateLegacyToken } from "./token-migration";
 
 export default class RemarkableSyncPlugin extends Plugin {
 	settings: RemarkableSyncSettings = DEFAULT_SETTINGS;
@@ -107,7 +107,15 @@ export default class RemarkableSyncPlugin extends Plugin {
 		} catch {
 			outcome = "failed";
 		}
-		if ((outcome === "not-found" || outcome === "failed") && this.settings.isAuthenticated) {
+		// Once per device: data.json, and so isAuthenticated, can come from another
+		// device through Obsidian Sync, and a device that never signed in has no
+		// sign-in to find.
+		if (
+			(outcome === "not-found" || outcome === "failed") &&
+			this.settings.isAuthenticated &&
+			this.app.loadLocalStorage(RECONNECT_NOTICE_KEY) === null
+		) {
+			this.app.saveLocalStorage(RECONNECT_NOTICE_KEY, true);
 			new Notice(
 				"reMarkable Sync could not find your existing reMarkable sign-in after updating. " +
 					"Please reconnect once in Settings > reMarkable Sync.",

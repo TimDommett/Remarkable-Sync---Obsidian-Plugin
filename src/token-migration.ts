@@ -19,6 +19,8 @@
 
 /** Local-storage key holding the token JSON (device token, user token, expiry). */
 export const TOKEN_STORAGE_KEY = "remarkable-sync-token";
+/** Set once this device has shown the "please reconnect" notice, so it shows once, not every launch. */
+export const RECONNECT_NOTICE_KEY = "remarkable-sync-reconnect-notice-shown";
 
 const LEGACY_DIR = ".remarkable-sync";
 const LEGACY_FILE = "token.json";
