@@ -4,7 +4,10 @@ import { RemarkableSyncSettings, DEFAULT_SETTINGS, RemarkableSyncSettingTab } fr
 import { RemarkableCloudClient, type FileOps, type FetchFn } from "./cloud-client";
 import { SyncManager, parseFolderList, firstAutoSyncDelay, AUTO_SYNC_CHECK_MS } from "./sync-manager";
 import { SYNC_INTERVALS, SYNC_LOG_FILENAME } from "./constants";
-import { RECONNECT_NOTICE_KEY, TOKEN_STORAGE_KEY, migrateLegacyToken } from "./token-migration";
+import { RECONNECT_NOTICE_KEY, TOKEN_STORAGE_KEY, deviceTokenOf, migrateLegacyToken } from "./token-migration";
+
+// Saving the sign-in to Obsidian's local storage failed (see storeToken).
+class TokenSaveError extends Error {}
 
 export default class RemarkableSyncPlugin extends Plugin {
 	settings: RemarkableSyncSettings = DEFAULT_SETTINGS;
@@ -91,11 +94,16 @@ export default class RemarkableSyncPlugin extends Plugin {
 
 	// Saves the token and checks it's there: Obsidian ignores a failed save (its
 	// local storage full, say), which would otherwise sign the user out unseen.
+	// A token refresh only renews the short-lived user token: if this device's
+	// own sign-in is already stored, nothing is lost, as the session keeps the
+	// new user token in memory and gets another after the next start.
 	private storeToken(json: string): void {
 		this.app.saveLocalStorage(TOKEN_STORAGE_KEY, json);
-		if (this.readStoredToken() !== json) {
-			throw new Error("Obsidian couldn't save the reMarkable sign-in: its local storage may be full.");
-		}
+		const stored = this.readStoredToken();
+		if (stored === json) return;
+		const device = deviceTokenOf(json);
+		if (stored !== null && device !== null && deviceTokenOf(stored) === device) return;
+		throw new TokenSaveError("Obsidian couldn't save the reMarkable sign-in: its local storage may be full.");
 	}
 
 	// Copy a token saved by 1.0.9 or earlier into local storage (see
@@ -104,6 +112,7 @@ export default class RemarkableSyncPlugin extends Plugin {
 	private async migrateLegacyToken(): Promise<void> {
 		const adapter = this.app.vault.adapter;
 		let outcome: string;
+		let saveFailed = false;
 		try {
 			const result = await migrateLegacyToken({
 				readStored: () => this.readStoredToken(),
@@ -113,8 +122,9 @@ export default class RemarkableSyncPlugin extends Plugin {
 				vaultBasePath: adapter instanceof FileSystemAdapter ? adapter.getBasePath() : null,
 			});
 			outcome = result.outcome;
-		} catch {
+		} catch (err) {
 			outcome = "failed";
+			saveFailed = err instanceof TokenSaveError;
 		}
 		// Once per device: data.json, and so isAuthenticated, can come from another
 		// device through Obsidian Sync, and a device that never signed in has no
@@ -126,8 +136,11 @@ export default class RemarkableSyncPlugin extends Plugin {
 		) {
 			this.app.saveLocalStorage(RECONNECT_NOTICE_KEY, true);
 			new Notice(
-				"reMarkable Sync could not find your existing reMarkable sign-in after updating. " +
-					"Please reconnect once in Settings > reMarkable Sync.",
+				saveFailed
+					? "reMarkable Sync found your reMarkable sign-in after updating but couldn't save it: " +
+						"Obsidian's local storage may be full. Please reconnect in Settings > reMarkable Sync."
+					: "reMarkable Sync could not find your existing reMarkable sign-in after updating. " +
+						"Please reconnect once in Settings > reMarkable Sync.",
 				0
 			);
 		}

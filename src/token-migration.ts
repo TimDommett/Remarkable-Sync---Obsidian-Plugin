@@ -84,11 +84,16 @@ export function legacyTokenCandidates(homeDir: string | null, vaultBasePath: str
 
 /** Whether `text` is a token file as written by `TokenStore.save()`. */
 export function isTokenJson(text: string): boolean {
+	return deviceTokenOf(text) !== null;
+}
+
+/** The device token in a token file, or null when there is none. */
+export function deviceTokenOf(text: string): string | null {
 	try {
 		const parsed = JSON.parse(text) as { device_token?: unknown } | null;
-		return typeof parsed?.device_token === "string" && parsed.device_token.length > 0;
+		return typeof parsed?.device_token === "string" && parsed.device_token.length > 0 ? parsed.device_token : null;
 	} catch {
-		return false;
+		return null;
 	}
 }
 

@@ -7,6 +7,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+	deviceTokenOf,
 	isTokenJson,
 	legacyTokenCandidates,
 	migrateLegacyToken,
@@ -144,4 +145,12 @@ test("isTokenJson accepts only a token file with a device token", () => {
 	assert.equal(isTokenJson("null"), false);
 	assert.equal(isTokenJson("[]"), false);
 	assert.equal(isTokenJson("not json"), false);
+});
+
+test("deviceTokenOf reads the device token, and nothing else counts", () => {
+	assert.equal(deviceTokenOf(TOKEN), "dev-123");
+	assert.equal(deviceTokenOf(JSON.stringify({ device_token: "" })), null);
+	assert.equal(deviceTokenOf(JSON.stringify({ user_token: "usr" })), null);
+	assert.equal(deviceTokenOf("not json"), null);
+	assert.equal(deviceTokenOf("null"), null);
 });
