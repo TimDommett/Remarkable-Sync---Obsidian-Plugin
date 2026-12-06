@@ -1,15 +1,21 @@
-import { Notice, Plugin, TFile, normalizePath, requestUrl } from "obsidian";
+import { FileSystemAdapter, Notice, Plugin, TFile, normalizePath, requestUrl } from "obsidian";
+import { homedir } from "os";
 import { RemarkableSyncSettings, DEFAULT_SETTINGS, RemarkableSyncSettingTab } from "./settings";
-import { RemarkableCloudClient, type FileOps, type FetchFn, type FetchResponse } from "./cloud-client";
-import { SyncManager, parseFolderList } from "./sync-manager";
+import { RemarkableCloudClient, type FileOps, type FetchFn } from "./cloud-client";
+import { SyncManager, parseFolderList, firstAutoSyncDelay, autoSyncDue, AUTO_SYNC_CHECK_MS, AUTO_SYNC_RETRY_MS } from "./sync-manager";
 import { SYNC_INTERVALS, SYNC_LOG_FILENAME } from "./constants";
-import * as path from "path";
-import * as fs from "fs";
+import { RECONNECT_NOTICE_KEY, TOKEN_STORAGE_KEY, deviceTokenOf, migrateLegacyToken } from "./token-migration";
+
+// Saving the sign-in to Obsidian's local storage failed (see storeToken).
+class TokenSaveError extends Error {}
 
 export default class RemarkableSyncPlugin extends Plugin {
 	settings: RemarkableSyncSettings = DEFAULT_SETTINGS;
 	private client!: RemarkableCloudClient;
 	private syncIntervalId: number | null = null;
+	private nextAutoSyncAt = 0;
+	// Whether the auto-sync due now is the retry of one that failed.
+	private autoSyncRetried = false;
 	private statusBarItem: HTMLElement | null = null;
 	private ribbonIconEl: HTMLElement | null = null;
 	private isSyncing = false;
@@ -17,11 +23,12 @@ export default class RemarkableSyncPlugin extends Plugin {
 	async onload(): Promise<void> {
 		await this.loadSettings();
 
-		// Initialize cloud client with Node.js file ops + Obsidian fetch.
-		// The token store lives OUTSIDE the vault (~/.remarkable-sync), so it
-		// uses raw fs rather than the vault adapter.
-		const configDir = this.getConfigDir();
-		this.client = new RemarkableCloudClient(configDir, this.getTokenFileOps(), this.getObsidianFetch());
+		// Auth tokens live in this vault's local storage: outside the vault's
+		// files, so they are never synced or committed along with a vault.
+		// Upgrading from 1.0.9 or earlier keeps the user signed in: the first
+		// load copies the token from the old ~/.remarkable-sync file.
+		await this.migrateLegacyToken();
+		this.client = new RemarkableCloudClient(TOKEN_STORAGE_KEY, this.getTokenStorageOps(), this.getObsidianFetch());
 		await this.client.init();
 
 		// Update auth status from token store
@@ -73,16 +80,72 @@ export default class RemarkableSyncPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+		const saved = (await this.loadData()) as Partial<RemarkableSyncSettings> | null;
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, saved);
 	}
 
 	async saveSettings(): Promise<void> {
 		await this.saveData(this.settings);
 	}
 
-	private getConfigDir(): string {
-		const home = process.env.HOME || process.env.USERPROFILE || "";
-		return path.join(home, ".remarkable-sync");
+	/** The token JSON stored in this vault's local storage, or null. */
+	private readStoredToken(): string | null {
+		const value: unknown = this.app.loadLocalStorage(TOKEN_STORAGE_KEY);
+		return typeof value === "string" && value !== "" ? value : null;
+	}
+
+	// Saves the token and checks it's there: Obsidian ignores a failed save (its
+	// local storage full, say), which would otherwise sign the user out unseen.
+	// A token refresh only renews the short-lived user token: if this device's
+	// own sign-in is already stored, nothing is lost, as the session keeps the
+	// new user token in memory and gets another after the next start.
+	private storeToken(json: string): void {
+		this.app.saveLocalStorage(TOKEN_STORAGE_KEY, json);
+		const stored = this.readStoredToken();
+		if (stored === json) return;
+		const device = deviceTokenOf(json);
+		if (stored !== null && device !== null && deviceTokenOf(stored) === device) return;
+		throw new TokenSaveError("Obsidian couldn't save the reMarkable sign-in: its local storage may be full.");
+	}
+
+	// Copy a token saved by 1.0.9 or earlier into local storage (see
+	// token-migration.ts). Never blocks loading; if a previously signed-in user's
+	// token cannot be found, say so instead of silently appearing signed out.
+	private async migrateLegacyToken(): Promise<void> {
+		const adapter = this.app.vault.adapter;
+		let outcome: string;
+		let saveFailed = false;
+		try {
+			const result = await migrateLegacyToken({
+				readStored: () => this.readStoredToken(),
+				writeStored: (json) => this.storeToken(json),
+				readText: async (p) => new TextDecoder().decode(await FileSystemAdapter.readLocalFile(p)),
+				homeDir: homeDirectory(),
+				vaultBasePath: adapter instanceof FileSystemAdapter ? adapter.getBasePath() : null,
+			});
+			outcome = result.outcome;
+		} catch (err) {
+			outcome = "failed";
+			saveFailed = err instanceof TokenSaveError;
+		}
+		// Once per device: data.json, and so isAuthenticated, can come from another
+		// device through Obsidian Sync, and a device that never signed in has no
+		// sign-in to find.
+		if (
+			(outcome === "not-found" || outcome === "failed") &&
+			this.settings.isAuthenticated &&
+			this.app.loadLocalStorage(RECONNECT_NOTICE_KEY) === null
+		) {
+			this.app.saveLocalStorage(RECONNECT_NOTICE_KEY, true);
+			new Notice(
+				saveFailed
+					? "reMarkable Sync found your reMarkable sign-in after updating but couldn't save it: " +
+						"Obsidian's local storage may be full. Please reconnect in Settings > reMarkable Sync."
+					: "reMarkable Sync could not find your existing reMarkable sign-in after updating. " +
+						"Please reconnect once in Settings > reMarkable Sync.",
+				0
+			);
+		}
 	}
 
 	private getObsidianFetch(): FetchFn {
@@ -98,43 +161,30 @@ export default class RemarkableSyncPlugin extends Plugin {
 				ok: result.status >= 200 && result.status < 300,
 				status: result.status,
 				text: async () => typeof result.text === "string" ? result.text : new TextDecoder().decode(result.arrayBuffer),
-				json: async () => result.json,
+				json: async () => result.json as unknown,
 				arrayBuffer: async () => result.arrayBuffer,
-			} as FetchResponse;
+			};
 		};
 	}
 
-	// File ops for the auth token store, which lives OUTSIDE the vault at
-	// ~/.remarkable-sync (secrets must never be written into the vault). Uses
-	// raw Node fs with absolute paths; desktop-only, which is fine since the
-	// plugin is isDesktopOnly.
-	private getTokenFileOps(): FileOps {
+	// FileOps for TokenStore, whose single "file" is the TOKEN_STORAGE_KEY entry
+	// in this vault's local storage (paths are ignored). Secrets must never be
+	// written into the vault's files.
+	private getTokenStorageOps(): FileOps {
+		const app = this.app;
+		const read = (): string | null => this.readStoredToken();
 		return {
-			async readFile(filePath: string): Promise<string | null> {
-				try {
-					return fs.readFileSync(filePath, "utf-8");
-				} catch {
-					return null;
-				}
+			readFile: async () => read(),
+			writeFile: async (_path: string, data: string) => {
+				this.storeToken(data);
 			},
-			async writeFile(filePath: string, data: string): Promise<void> {
-				const dir = path.dirname(filePath);
-				fs.mkdirSync(dir, { recursive: true });
-				fs.writeFileSync(filePath, data, "utf-8");
+			writeBinaryFile: async () => {
+				throw new Error("The token store holds text only.");
 			},
-			async writeBinaryFile(filePath: string, data: Uint8Array): Promise<void> {
-				const dir = path.dirname(filePath);
-				fs.mkdirSync(dir, { recursive: true });
-				fs.writeFileSync(filePath, data);
-			},
-			async mkdir(dirPath: string): Promise<void> {
-				fs.mkdirSync(dirPath, { recursive: true });
-			},
-			async exists(filePath: string): Promise<boolean> {
-				return fs.existsSync(filePath);
-			},
-			async deleteFile(filePath: string): Promise<void> {
-				fs.rmSync(filePath, { force: true });
+			mkdir: async () => {},
+			exists: async () => read() !== null,
+			deleteFile: async () => {
+				app.saveLocalStorage(TOKEN_STORAGE_KEY, null);
 			},
 		};
 	}
@@ -227,21 +277,23 @@ export default class RemarkableSyncPlugin extends Plugin {
 		await this.saveSettings();
 	}
 
-	async runSync(force = false): Promise<void> {
+	// Runs a sync; resolves false when it failed outright (not for errors in
+	// single documents), so an auto-sync can be tried again soon.
+	async runSync(force = false): Promise<boolean> {
 		if (this.isSyncing) {
 			new Notice("reMarkable sync is already running.");
-			return;
+			return true;
 		}
 
 		if (!this.settings.isAuthenticated) {
 			new Notice("Please authenticate with reMarkable first. Open plugin settings.");
-			return;
+			return false;
 		}
 
 		this.isSyncing = true;
 		this.setRibbonSpinning(true);
 		this.updateStatusBar("syncing...");
-		new Notice("reMarkable: Starting sync...");
+		new Notice(force ? "reMarkable: Re-syncing all documents..." : "reMarkable: Starting sync...");
 
 		try {
 			// Write through the vault adapter using vault-relative paths (empty
@@ -291,6 +343,7 @@ export default class RemarkableSyncPlugin extends Plugin {
 			} else {
 				new Notice("reMarkable: Everything up to date.");
 			}
+			return true;
 		} catch (err) {
 			const message = (err as Error).message;
 			if (message.includes("Not authenticated")) {
@@ -298,6 +351,7 @@ export default class RemarkableSyncPlugin extends Plugin {
 				await this.saveSettings();
 			}
 			new Notice(`reMarkable sync failed: ${message}`, 10000);
+			return false;
 		} finally {
 			this.isSyncing = false;
 			this.setRibbonSpinning(false);
@@ -360,12 +414,31 @@ export default class RemarkableSyncPlugin extends Plugin {
 	restartAutoSync(): void {
 		this.stopAutoSync();
 		const intervalMs = SYNC_INTERVALS[this.settings.syncIntervalLabel];
-		if (intervalMs && intervalMs > 0) {
-			this.syncIntervalId = window.setInterval(() => {
-				this.runSync();
-			}, intervalMs);
-			this.registerInterval(this.syncIntervalId);
-		}
+		if (!intervalMs || intervalMs <= 0) return;
+		// The first run is timed from the last sync, then every interval after.
+		// Due times are checked against the wall clock every minute: timers pause
+		// while the computer sleeps, so a plain 24-hour timer could slip by days.
+		this.nextAutoSyncAt = Date.now() + firstAutoSyncDelay(intervalMs, this.settings.lastSyncTime, Date.now());
+		this.syncIntervalId = window.setInterval(() => {
+			// A device that isn't signed in has nothing to sync (its data.json can come
+			// from one that is, through Obsidian Sync), so no "please sign in" notices.
+			if (!this.settings.isAuthenticated) return;
+			// Just after waking the network can still be down: wait a while for it
+			// rather than fail and skip a whole interval (see autoSyncDue).
+			if (!autoSyncDue(Date.now(), this.nextAutoSyncAt, navigator.onLine)) return;
+			this.nextAutoSyncAt = Date.now() + intervalMs;
+			// runSync reports its own failures via Notice. One that failed outright
+			// is tried once more a few minutes later, not a whole interval later.
+			void this.runSync().then((ok) => {
+				if (!ok && !this.autoSyncRetried) {
+					this.autoSyncRetried = true;
+					this.nextAutoSyncAt = Date.now() + AUTO_SYNC_RETRY_MS;
+				} else {
+					this.autoSyncRetried = false;
+				}
+			});
+		}, AUTO_SYNC_CHECK_MS);
+		this.registerInterval(this.syncIntervalId);
 	}
 
 	private stopAutoSync(): void {
@@ -373,6 +446,15 @@ export default class RemarkableSyncPlugin extends Plugin {
 			window.clearInterval(this.syncIntervalId);
 			this.syncIntervalId = null;
 		}
+	}
+}
+
+// Where 1.0.9 and earlier wrote the token file; only used to migrate it.
+function homeDirectory(): string | null {
+	try {
+		return homedir();
+	} catch {
+		return null;
 	}
 }
 
@@ -387,5 +469,5 @@ function toArrayBuffer(data: Uint8Array): ArrayBuffer {
 	return data.buffer.slice(
 		data.byteOffset,
 		data.byteOffset + data.byteLength
-	) as ArrayBuffer;
+	);
 }
