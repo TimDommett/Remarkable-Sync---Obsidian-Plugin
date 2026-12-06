@@ -20,6 +20,7 @@ import {
 	CONTENT_BOTTOM_MARGIN_PX,
 } from "./document-converter";
 import { computeTextBlocksBottomRawY } from "./pdf-renderer";
+import { plausiblePaperSize } from "./rm-parser";
 import type { Page, Stroke, TextBlock } from "./rm-parser";
 
 const DEFAULT_HEIGHT = 1872;
@@ -239,4 +240,13 @@ test("un-annotated multi-page PDF converts every page", async () => {
 		[595, 842],
 		[612, 792],
 	]);
+});
+
+test("only believable paper sizes are read from a file", () => {
+	assert.equal(plausiblePaperSize(1620, 2160), true, "Paper Pro");
+	assert.equal(plausiblePaperSize(1404, 1872), true, "reMarkable 2");
+	assert.equal(plausiblePaperSize(954, 1696), true, "Paper Pro Move");
+	assert.equal(plausiblePaperSize(11_150_000, 2160), false, "a corrupt width");
+	assert.equal(plausiblePaperSize(1620, 4_000_000_000), false, "a corrupt height");
+	assert.equal(plausiblePaperSize(0, 2160), false);
 });

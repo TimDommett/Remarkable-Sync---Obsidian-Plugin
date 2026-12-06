@@ -1021,6 +1021,16 @@ export function parseRmFile(data: ArrayBuffer, debug = false): Page {
 	};
 }
 
+/**
+ * Whether a paper size (screen px) read from a file is believable. Real ones
+ * are about 1000 to 2200 px a side; anything outside 100 to 10,000 px can only
+ * come from a corrupt file, whose page then gets the default paper, as files
+ * without a paper size do.
+ */
+export function plausiblePaperSize(width: number, height: number): boolean {
+	return width >= 100 && width <= 10_000 && height >= 100 && height <= 10_000;
+}
+
 // SceneInfo tag 5 holds the paper size as two u32s (width, height) in screen
 // px; files written before the Paper Pro don't have it.
 function parseScenePaperSize(reader: BinaryReader): { width: number; height: number } | null {
@@ -1031,7 +1041,7 @@ function parseScenePaperSize(reader: BinaryReader): { width: number; height: num
 			if (len < 8) return null;
 			const width = reader.readU32();
 			const height = reader.readU32();
-			return width > 0 && height > 0 ? { width, height } : null;
+			return plausiblePaperSize(width, height) ? { width, height } : null;
 		}
 		skipTagValue(reader, tag);
 	}
