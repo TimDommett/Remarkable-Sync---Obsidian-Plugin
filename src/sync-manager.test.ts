@@ -14,7 +14,9 @@ import {
 	isInExcludedFolder,
 	parseFolderList,
 	firstAutoSyncDelay,
+	autoSyncDue,
 	AUTO_SYNC_MIN_DELAY_MS,
+	AUTO_SYNC_OFFLINE_WAIT_MS,
 } from "./sync-manager";
 import { SYNC_INTERVALS } from "./constants";
 import type { DocumentMetadata, FileOps, RemarkableCloudClient } from "./cloud-client";
@@ -460,4 +462,14 @@ test("short auto-sync intervals keep their timing", () => {
 	assert.equal(firstAutoSyncDelay(five, "2026-11-30T11:58:00Z", now), 3 * 60 * 1000);
 	// Synced just now: a full interval.
 	assert.equal(firstAutoSyncDelay(five, "2026-11-30T12:00:00Z", now), five);
+});
+
+test("autoSyncDue: an overdue sync waits a while for the network, then runs anyway", () => {
+	const due = Date.parse("2026-12-06T09:00:00Z");
+	assert.equal(autoSyncDue(due - 1, due, true), false, "not due yet");
+	assert.equal(autoSyncDue(due, due, true), true, "due and online");
+	assert.equal(autoSyncDue(due, due, undefined), true, "online unknown counts as online");
+	assert.equal(autoSyncDue(due + 60_000, due, false), false, "offline just after waking: wait");
+	assert.equal(autoSyncDue(due + AUTO_SYNC_OFFLINE_WAIT_MS - 1, due, false), false);
+	assert.equal(autoSyncDue(due + AUTO_SYNC_OFFLINE_WAIT_MS, due, false), true, "a machine that wrongly says offline still syncs");
 });

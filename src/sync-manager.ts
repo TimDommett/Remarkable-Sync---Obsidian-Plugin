@@ -125,6 +125,21 @@ export type ProgressCallback = (message: string) => void;
 export const AUTO_SYNC_MIN_DELAY_MS = 60 * 1000;
 // How often the plugin checks whether an auto-sync is due.
 export const AUTO_SYNC_CHECK_MS = 60 * 1000;
+// While the system says it's offline, an overdue auto-sync waits up to this long.
+export const AUTO_SYNC_OFFLINE_WAIT_MS = 10 * 60 * 1000;
+// A failed auto-sync is tried once more this long after, not a whole interval later.
+export const AUTO_SYNC_RETRY_MS = 5 * 60 * 1000;
+
+/**
+ * Whether an auto-sync check at `nowMs` runs the sync due at `dueAtMs`. An
+ * overdue sync waits while the system reports being offline (just after
+ * waking, say), but only for AUTO_SYNC_OFFLINE_WAIT_MS: some machines report
+ * offline while their network works. `online` is navigator.onLine.
+ */
+export function autoSyncDue(nowMs: number, dueAtMs: number, online: boolean | undefined): boolean {
+	if (nowMs < dueAtMs) return false;
+	return online !== false || nowMs >= dueAtMs + AUTO_SYNC_OFFLINE_WAIT_MS;
+}
 
 /**
  * How long to wait before the first auto-sync. Counting from the last sync

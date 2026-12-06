@@ -2,7 +2,7 @@ import { FileSystemAdapter, Notice, Plugin, TFile, normalizePath, requestUrl } f
 import { homedir } from "os";
 import { RemarkableSyncSettings, DEFAULT_SETTINGS, RemarkableSyncSettingTab } from "./settings";
 import { RemarkableCloudClient, type FileOps, type FetchFn } from "./cloud-client";
-import { SyncManager, parseFolderList, firstAutoSyncDelay, AUTO_SYNC_CHECK_MS } from "./sync-manager";
+import { SyncManager, parseFolderList, firstAutoSyncDelay, autoSyncDue, AUTO_SYNC_CHECK_MS, AUTO_SYNC_RETRY_MS } from "./sync-manager";
 import { SYNC_INTERVALS, SYNC_LOG_FILENAME } from "./constants";
 import { RECONNECT_NOTICE_KEY, TOKEN_STORAGE_KEY, deviceTokenOf, migrateLegacyToken } from "./token-migration";
 
@@ -14,6 +14,8 @@ export default class RemarkableSyncPlugin extends Plugin {
 	private client!: RemarkableCloudClient;
 	private syncIntervalId: number | null = null;
 	private nextAutoSyncAt = 0;
+	// Whether the auto-sync due now is the retry of one that failed.
+	private autoSyncRetried = false;
 	private statusBarItem: HTMLElement | null = null;
 	private ribbonIconEl: HTMLElement | null = null;
 	private isSyncing = false;
@@ -275,15 +277,17 @@ export default class RemarkableSyncPlugin extends Plugin {
 		await this.saveSettings();
 	}
 
-	async runSync(force = false): Promise<void> {
+	// Runs a sync; resolves false when it failed outright (not for errors in
+	// single documents), so an auto-sync can be tried again soon.
+	async runSync(force = false): Promise<boolean> {
 		if (this.isSyncing) {
 			new Notice("reMarkable sync is already running.");
-			return;
+			return true;
 		}
 
 		if (!this.settings.isAuthenticated) {
 			new Notice("Please authenticate with reMarkable first. Open plugin settings.");
-			return;
+			return false;
 		}
 
 		this.isSyncing = true;
@@ -339,6 +343,7 @@ export default class RemarkableSyncPlugin extends Plugin {
 			} else {
 				new Notice("reMarkable: Everything up to date.");
 			}
+			return true;
 		} catch (err) {
 			const message = (err as Error).message;
 			if (message.includes("Not authenticated")) {
@@ -346,6 +351,7 @@ export default class RemarkableSyncPlugin extends Plugin {
 				await this.saveSettings();
 			}
 			new Notice(`reMarkable sync failed: ${message}`, 10000);
+			return false;
 		} finally {
 			this.isSyncing = false;
 			this.setRibbonSpinning(false);
@@ -417,13 +423,20 @@ export default class RemarkableSyncPlugin extends Plugin {
 			// A device that isn't signed in has nothing to sync (its data.json can come
 			// from one that is, through Obsidian Sync), so no "please sign in" notices.
 			if (!this.settings.isAuthenticated) return;
-			if (Date.now() < this.nextAutoSyncAt) return;
-			// Just after waking the network can still be down: wait for it rather
-			// than fail and skip a whole interval.
-			if (navigator.onLine === false) return;
+			// Just after waking the network can still be down: wait a while for it
+			// rather than fail and skip a whole interval (see autoSyncDue).
+			if (!autoSyncDue(Date.now(), this.nextAutoSyncAt, navigator.onLine)) return;
 			this.nextAutoSyncAt = Date.now() + intervalMs;
-			// runSync reports its own failures via Notice; nothing to await here.
-			void this.runSync();
+			// runSync reports its own failures via Notice. One that failed outright
+			// is tried once more a few minutes later, not a whole interval later.
+			void this.runSync().then((ok) => {
+				if (!ok && !this.autoSyncRetried) {
+					this.autoSyncRetried = true;
+					this.nextAutoSyncAt = Date.now() + AUTO_SYNC_RETRY_MS;
+				} else {
+					this.autoSyncRetried = false;
+				}
+			});
 		}, AUTO_SYNC_CHECK_MS);
 		this.registerInterval(this.syncIntervalId);
 	}
