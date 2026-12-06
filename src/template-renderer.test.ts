@@ -12,7 +12,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "fs";
 import path from "path";
-import { hasTemplate, templateDrawing } from "./template-renderer";
+import { hasTemplate, templateDrawing, templateFitsPaper } from "./template-renderer";
 import { DocumentConverter } from "./document-converter";
 
 const W = 1620;
@@ -81,4 +81,22 @@ test("the converter reads each page's template from the .content", async () => {
 	for (const f of fs.readdirSync(dir)) files.set(f, new Uint8Array(fs.readFileSync(path.join(dir, f))));
 	const content = await new DocumentConverter("grid", files).parse();
 	assert.equal(content.pages[0].template, "P Grid medium");
+});
+
+test("templates are drawn on Paper Pro paper only", () => {
+	assert.equal(templateFitsPaper(W, H), true);
+	assert.equal(templateFitsPaper(1404, 1872), false, "reMarkable 1 and 2 paper keeps a blank page");
+	assert.equal(templateFitsPaper(954, 1696), false, "Paper Pro Move paper keeps a blank page");
+});
+
+test("a corrupt page height can't make a template run away", () => {
+	for (const name of ["P Lines medium", "P Lines small", "P Grid small", "P Grid large", "P Checklist"]) {
+		for (const height of [Infinity, -Infinity, NaN, 1e30, Number.MAX_VALUE]) {
+			const drawing = templateDrawing(name, W, H, height);
+			const count = drawing.rules.length + drawing.boxes.length;
+			assert.ok(count < 30_000, `${name} at height ${height}: ${count} shapes`);
+			for (const r of drawing.rules) assert.ok(Number.isFinite(r.y0) && Number.isFinite(r.y1), `${name}: finite rules`);
+		}
+	}
+	assert.equal(templateDrawing("P Lines medium", W, Infinity, H).rules.length, 0, "no paper height, no template");
 });

@@ -52,6 +52,21 @@ const GRIDS: Record<string, { size: number; offset: number }> = {
 	"P Grid large": { size: 104, offset: -78 },
 };
 
+/**
+ * Whether a page's paper takes the templates above. Their geometry is the
+ * Paper Pro's (1620x2160 px paper); pages on other paper (reMarkable 1 and 2,
+ * Paper Pro Move) get no template, as before templates were drawn, rather than
+ * rules that wouldn't line up with what was written on them.
+ */
+export function templateFitsPaper(paperWidth: number, paperHeight: number): boolean {
+	return paperWidth === 1620 && paperHeight === 2160;
+}
+
+// Long pages repeat the pattern for at most this many papers' height. A corrupt
+// coordinate (Infinity, or a garbage float) can make a page's height absurd,
+// and the loops below must still end.
+const MAX_PAPERS = 100;
+
 /** Whether this template draws anything (blank and unknown templates don't). */
 export function hasTemplate(name: string | null | undefined): boolean {
 	return !!name && (name in LINES || name in GRIDS || name === "P Checklist");
@@ -71,7 +86,8 @@ export function templateDrawing(
 	pageHeight: number
 ): TemplateDrawing {
 	const out: TemplateDrawing = { rules: [], boxes: [], labels: [] };
-	if (!name) return out;
+	if (!name || !Number.isFinite(paperWidth) || !Number.isFinite(paperHeight) || paperHeight <= 0) return out;
+	pageHeight = Number.isFinite(pageHeight) ? Math.min(Math.max(pageHeight, 0), paperHeight * MAX_PAPERS) : paperHeight;
 
 	// Positions are computed as first + k * pitch so long pages don't drift.
 	const lines = LINES[name];
@@ -121,7 +137,7 @@ export async function drawTemplate(
 	ptPerPx: number,
 	embedFont: (font: StandardFonts) => Promise<PDFFont>
 ): Promise<void> {
-	if (!hasTemplate(name)) return;
+	if (!hasTemplate(name) || !templateFitsPaper(paper.width, paper.height)) return;
 	const drawing = templateDrawing(name, paper.width, paper.height, pageHeightPx);
 	const x = (px: number) => px * ptPerPx;
 	const y = (px: number) => pageHeightPt - px * ptPerPx;
