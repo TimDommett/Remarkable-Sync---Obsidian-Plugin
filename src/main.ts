@@ -89,6 +89,15 @@ export default class RemarkableSyncPlugin extends Plugin {
 		return typeof value === "string" && value !== "" ? value : null;
 	}
 
+	// Saves the token and checks it's there: Obsidian ignores a failed save (its
+	// local storage full, say), which would otherwise sign the user out unseen.
+	private storeToken(json: string): void {
+		this.app.saveLocalStorage(TOKEN_STORAGE_KEY, json);
+		if (this.readStoredToken() !== json) {
+			throw new Error("Obsidian couldn't save the reMarkable sign-in: its local storage may be full.");
+		}
+	}
+
 	// Copy a token saved by 1.0.9 or earlier into local storage (see
 	// token-migration.ts). Never blocks loading; if a previously signed-in user's
 	// token cannot be found, say so instead of silently appearing signed out.
@@ -98,7 +107,7 @@ export default class RemarkableSyncPlugin extends Plugin {
 		try {
 			const result = await migrateLegacyToken({
 				readStored: () => this.readStoredToken(),
-				writeStored: (json) => this.app.saveLocalStorage(TOKEN_STORAGE_KEY, json),
+				writeStored: (json) => this.storeToken(json),
 				readText: async (p) => new TextDecoder().decode(await FileSystemAdapter.readLocalFile(p)),
 				homeDir: homeDirectory(),
 				vaultBasePath: adapter instanceof FileSystemAdapter ? adapter.getBasePath() : null,
@@ -152,7 +161,7 @@ export default class RemarkableSyncPlugin extends Plugin {
 		return {
 			readFile: async () => read(),
 			writeFile: async (_path: string, data: string) => {
-				app.saveLocalStorage(TOKEN_STORAGE_KEY, data);
+				this.storeToken(data);
 			},
 			writeBinaryFile: async () => {
 				throw new Error("The token store holds text only.");
