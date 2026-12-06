@@ -1,4 +1,4 @@
-import { App, Notice, PluginSettingTab, Setting, type SettingDefinitionItem, type TextComponent } from "obsidian";
+import { App, Modal, Notice, PluginSettingTab, Setting, type SettingDefinitionItem, type TextComponent } from "obsidian";
 import type RemarkableSyncPlugin from "./main";
 import { SYNC_INTERVALS, AUTH_URL, DEFAULT_SUBFOLDER, SYNC_LOG_FILENAME } from "./constants";
 
@@ -339,20 +339,22 @@ export class RemarkableSyncSettingTab extends PluginSettingTab {
 		setting
 			.setName("Re-sync everything")
 			.setDesc(
-				"Download every document again and replace its PDF, even if it hasn't changed. " +
-				"Use this after an update that improves how documents are drawn."
+				"Download every document again and replace its PDF, even if it hasn't changed, " +
+				"so older PDFs pick up improvements in how documents are drawn."
 			)
 			.addButton((btn) =>
-				btn.setButtonText("Re-sync all").onClick(async () => {
-					btn.setButtonText("Re-syncing...");
-					btn.setDisabled(true);
-					try {
-						await this.plugin.runSync(true);
-					} finally {
-						btn.setButtonText("Re-sync all");
-						btn.setDisabled(false);
-						this.renderLastSync();
-					}
+				btn.setButtonText("Re-sync all").onClick(() => {
+					new ResyncAllModal(this.app, async () => {
+						btn.setButtonText("Re-syncing...");
+						btn.setDisabled(true);
+						try {
+							await this.plugin.runSync(true);
+						} finally {
+							btn.setButtonText("Re-sync all");
+							btn.setDisabled(false);
+							this.renderLastSync();
+						}
+					}).open();
 				})
 			);
 	}
@@ -430,5 +432,37 @@ export class RemarkableSyncSettingTab extends PluginSettingTab {
 				alt: "Buy Me A Coffee",
 			},
 		});
+	}
+}
+
+// Re-sync everything replaces every PDF, so it asks first.
+class ResyncAllModal extends Modal {
+	constructor(app: App, private readonly onConfirm: () => Promise<void>) {
+		super(app);
+	}
+
+	onOpen(): void {
+		this.titleEl.setText("Re-sync everything?");
+		this.contentEl.createEl("p", {
+			text:
+				"Every PDF in the sync folder is downloaded and replaced, even unchanged ones. " +
+				"Obsidian Sync and other sync tools upload them all again, " +
+				"and anything you've added to these PDFs in Obsidian is lost.",
+		});
+		new Setting(this.contentEl)
+			.addButton((btn) => btn.setButtonText("Cancel").onClick(() => this.close()))
+			.addButton((btn) =>
+				btn
+					.setButtonText("Re-sync all")
+					.setCta()
+					.onClick(() => {
+						this.close();
+						void this.onConfirm();
+					})
+			);
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
 	}
 }
