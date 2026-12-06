@@ -414,6 +414,9 @@ export default class RemarkableSyncPlugin extends Plugin {
 		// while the computer sleeps, so a plain 24-hour timer could slip by days.
 		this.nextAutoSyncAt = Date.now() + firstAutoSyncDelay(intervalMs, this.settings.lastSyncTime, Date.now());
 		this.syncIntervalId = window.setInterval(() => {
+			// A device that isn't signed in has nothing to sync (its data.json can come
+			// from one that is, through Obsidian Sync), so no "please sign in" notices.
+			if (!this.settings.isAuthenticated) return;
 			if (Date.now() < this.nextAutoSyncAt) return;
 			// Just after waking the network can still be down: wait for it rather
 			// than fail and skip a whole interval.
