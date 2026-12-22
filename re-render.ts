@@ -1,12 +1,11 @@
 /**
- * Re-renders all reference sheet .rm files to PDFs using our renderer.
+ * Re-renders every reference sheet with the plugin's own converter (page
+ * order, templates and page sizes exactly as a sync would produce them).
  * Usage: npx tsx re-render.ts
  */
 import fs from 'fs';
 import path from 'path';
-import { parseRmFile } from './src/rm-parser';
-import { renderPageToPdf, renderNotebookToPdf } from './src/pdf-renderer';
-import { extendPageHeightForContent } from './src/document-converter';
+import { convertDocument } from './src/document-converter';
 
 const REF_DIR = 'reference_sheets';
 const OUTPUT_DIR = 'reMarkable/RefrenceSheets';
@@ -23,37 +22,27 @@ async function main() {
 
 	for (const name of dirs) {
 		const dir = path.join(REF_DIR, name);
-		const rmFiles = fs.readdirSync(dir)
-			.filter(f => f.endsWith('.rm'))
-			.sort();
-
-		if (rmFiles.length === 0) {
-			console.log(`  [SKIP] ${name} — no .rm files`);
+		const fileNames = fs.readdirSync(dir);
+		const content = fileNames.find(f => f.endsWith('.content'));
+		if (!content || !fileNames.some(f => f.endsWith('.rm'))) {
+			console.log(`  [SKIP] ${name} — no .content or .rm files`);
 			continue;
 		}
 
+		// Lay the files out the way a downloaded archive is: <id>.content,
+		// <id>.metadata and <id>/<page>.rm.
+		const docId = content.replace(/\.content$/, '');
+		const files = new Map<string, Uint8Array>();
+		for (const f of fileNames) {
+			const data = new Uint8Array(fs.readFileSync(path.join(dir, f)));
+			files.set(f.endsWith('.rm') ? `${docId}/${f}` : f, data);
+		}
+
 		try {
-			const pages = [];
-			for (const rmFile of rmFiles) {
-				const data = fs.readFileSync(path.join(dir, rmFile));
-				const page = parseRmFile(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength));
-
-				// Auto-detect and extend long pages (shared with DocumentConverter)
-				await extendPageHeightForContent(page);
-
-				pages.push(page);
-			}
-
-			let pdfBytes: Uint8Array;
-			if (pages.length === 1) {
-				pdfBytes = await renderPageToPdf(pages[0]);
-			} else {
-				pdfBytes = await renderNotebookToPdf(pages);
-			}
-
+			const pdfBytes = await convertDocument(docId, files);
 			const outPath = path.join(OUTPUT_DIR, `${name}.pdf`);
 			fs.writeFileSync(outPath, pdfBytes);
-			console.log(`  [OK] ${name} — ${pages.length} page(s)`);
+			console.log(`  [OK] ${name}`);
 		} catch (e: any) {
 			console.log(`  [ERR] ${name}: ${e.message}`);
 		}

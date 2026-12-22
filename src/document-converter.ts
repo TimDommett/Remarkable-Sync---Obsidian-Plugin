@@ -8,11 +8,12 @@
  */
 
 import { PDFDocument } from "pdf-lib";
-import { parseRmFile, type Page } from "./rm-parser";
+import { parseRmFile, DEFAULT_PAPER_WIDTH, DEFAULT_PAPER_HEIGHT, type Page } from "./rm-parser";
 import {
 	renderPageToPdf,
 	renderNotebookToPdf,
 	computeTextBlocksBottomRawY,
+	DETERMINISTIC,
 } from "./pdf-renderer";
 
 // --- Data structures ---
@@ -24,6 +25,24 @@ export interface PageInfo {
 	verticalScroll: number | null;
 }
 
+/** The archive's `.metadata` JSON; only `visibleName` is read, the rest is kept as-is. */
+export interface ArchiveMetadata {
+	visibleName?: string;
+	[key: string]: unknown;
+}
+
+/** A `cPages.pages` entry: an object on newer firmware, a bare page ID on older. */
+type CPageEntry =
+	| string
+	| { id?: string; verticalScroll?: { value?: number | null }; template?: { value?: string | null } };
+
+/** The fields read from the archive's `.content` JSON. */
+interface ContentInfo {
+	fileType?: string;
+	pages?: string[];
+	cPages?: { pages?: CPageEntry[] };
+}
+
 export interface DocumentContent {
 	docId: string;
 	docType: "notebook" | "pdf" | "epub";
@@ -31,7 +50,7 @@ export interface DocumentContent {
 	pages: PageInfo[];
 	originalPdf: Uint8Array | null;
 	originalEpub: Uint8Array | null;
-	metadata: Record<string, any>;
+	metadata: ArchiveMetadata;
 }
 
 // --- Converter ---
@@ -40,7 +59,7 @@ export class DocumentConverter {
 	private docId: string;
 	private files: Map<string, Uint8Array>;
 	private content: DocumentContent | null = null;
-	private contentInfo: Record<string, any> = {};
+	private contentInfo: ContentInfo = {};
 
 	constructor(docId: string, files: Map<string, Uint8Array>) {
 		this.docId = docId;
@@ -90,6 +109,7 @@ export class DocumentConverter {
 
 		const parsedPages: Page[] = [];
 		const backgroundPdfs: (Uint8Array | null)[] = [];
+		const blankPages = new Set<number>(); // pages with no (readable) .rm file
 
 		for (let i = 0; i < content.pages.length; i++) {
 			const pageInfo = content.pages[i];
@@ -101,19 +121,22 @@ export class DocumentConverter {
 						pageInfo.rmData.byteOffset + pageInfo.rmData.byteLength
 					));
 					page.pageId = pageInfo.pageId;
+					page.template = pageInfo.template;
 
 					// Extend the page height when stroke OR typed-text content
-					// runs past the default page bounds (long / vertically
+					// runs past the bottom of the paper (long / vertically
 					// scrolled pages) so it is not clipped. See
 					// extendPageHeightForContent.
-					await extendPageHeightForContent(page);
+					extendPageHeightForContent(page);
 
 					parsedPages.push(page);
 				} catch {
-					parsedPages.push(emptyPage(pageInfo.pageId));
+					parsedPages.push(emptyPage(pageInfo.pageId, pageInfo.template));
+					blankPages.add(i);
 				}
 			} else {
-				parsedPages.push(emptyPage(pageInfo.pageId));
+				parsedPages.push(emptyPage(pageInfo.pageId, pageInfo.template));
+				blankPages.add(i);
 			}
 
 			if (content.originalPdf) {
@@ -128,6 +151,8 @@ export class DocumentConverter {
 			}
 		}
 
+		matchBlankPagesToNeighbours(parsedPages, blankPages);
+
 		if (parsedPages.length === 1) {
 			return renderPageToPdf(parsedPages[0], backgroundPdfs[0] ?? undefined);
 		}
@@ -136,11 +161,11 @@ export class DocumentConverter {
 
 	// --- Archive processing ---
 
-	private readMetadata(fileList: string[]): Record<string, any> {
+	private readMetadata(fileList: string[]): ArchiveMetadata {
 		for (const name of fileList) {
 			if (name.endsWith(".metadata")) {
 				try {
-					return JSON.parse(this.textOf(name));
+					return JSON.parse(this.textOf(name)) as ArchiveMetadata;
 				} catch {
 					// ignore
 				}
@@ -149,11 +174,11 @@ export class DocumentConverter {
 		return {};
 	}
 
-	private readContentInfo(fileList: string[]): Record<string, any> {
+	private readContentInfo(fileList: string[]): ContentInfo {
 		for (const name of fileList) {
 			if (name.endsWith(".content")) {
 				try {
-					return JSON.parse(this.textOf(name));
+					return JSON.parse(this.textOf(name)) as ContentInfo;
 				} catch {
 					// ignore
 				}
@@ -163,7 +188,7 @@ export class DocumentConverter {
 	}
 
 	private determineDocType(
-		contentInfo: Record<string, any>,
+		contentInfo: ContentInfo,
 		fileList: string[]
 	): "notebook" | "pdf" | "epub" {
 		for (const name of fileList) {
@@ -178,18 +203,22 @@ export class DocumentConverter {
 
 	private extractPages(
 		fileList: string[],
-		contentInfo: Record<string, any>
+		contentInfo: ContentInfo
 	): PageInfo[] {
 		let pageIds: string[] = contentInfo.pages ?? [];
 
 		// Check cPages (newer format) and extract per-page metadata
 		const cPages = contentInfo.cPages;
 		const pageVerticalScroll = new Map<string, number>();
+		const pageTemplate = new Map<string, string>();
 		if (cPages && cPages.pages) {
-			pageIds = cPages.pages.map((p: any) => {
-				const id = typeof p === "object" ? p.id ?? p : p;
+			pageIds = cPages.pages.map((p) => {
+				const id = (typeof p === "object" ? p.id ?? p : p) as string;
 				if (typeof p === "object" && p.verticalScroll?.value != null) {
 					pageVerticalScroll.set(id, p.verticalScroll.value);
+				}
+				if (typeof p === "object" && p.template?.value) {
+					pageTemplate.set(id, p.template.value);
 				}
 				return id;
 			});
@@ -213,7 +242,7 @@ export class DocumentConverter {
 			const pageInfo: PageInfo = {
 				pageId,
 				rmData: null,
-				template: null,
+				template: pageTemplate.get(pageId) ?? null,
 				verticalScroll: pageVerticalScroll.get(pageId) ?? null,
 			};
 
@@ -229,8 +258,8 @@ export class DocumentConverter {
 			for (const name of fileList) {
 				if (name.includes(`${pageId}-metadata.json`)) {
 					try {
-						const meta = JSON.parse(this.textOf(name));
-						pageInfo.template = meta.template ?? null;
+						const meta = JSON.parse(this.textOf(name)) as { template?: string | null };
+						pageInfo.template = pageInfo.template ?? meta.template ?? null;
 					} catch {
 						// ignore
 					}
@@ -277,10 +306,10 @@ export class DocumentConverter {
 		pageNum: number
 	): Promise<Uint8Array | null> {
 		try {
-			const srcDoc = await PDFDocument.load(pdfData);
+			const srcDoc = await PDFDocument.load(pdfData, DETERMINISTIC);
 			if (pageNum >= srcDoc.getPageCount()) return null;
 
-			const newDoc = await PDFDocument.create();
+			const newDoc = await PDFDocument.create(DETERMINISTIC);
 			const [copiedPage] = await newDoc.copyPages(srcDoc, [pageNum]);
 			newDoc.addPage(copiedPage);
 			return new Uint8Array(await newDoc.save());
@@ -290,28 +319,18 @@ export class DocumentConverter {
 	}
 }
 
-// Extend the page height when stroke OR typed-text content runs past the default
-// page bounds (long / vertically scrolled pages) so it is not clipped in the
-// rendered PDF. This is content-driven and independent of the optional
-// `verticalScroll` metadata — long pages that lack it would otherwise be
-// silently truncated.
+// When strokes or typed text run past the bottom of the paper (a long,
+// scrolled page), reMarkable exports a taller page that ends a margin below the
+// content. Measured on reMarkable's own exports, that margin is about 56px below
+// the last text line's descent or the lowest stroke point. Content that stays on
+// the paper (even text whose line box overlaps the edge) leaves it unchanged.
 //
-// Both strokes and typed text are reduced to a single `maxY` in raw-Y units:
-// strokes contribute their lowest point directly, while a text block's rendered
-// bottom is `posY + renderedHeightPt / COORD_SCALE` (see
-// computeTextBlocksBottomRawY). This matters most for mixed pages where the
-// typed text sits BELOW where the strokes end — previously only strokes were
-// measured, so that text was cut off.
-//
-// Pages whose content stays within the default height are left untouched, so it
-// can never affect normal single-screen pages (maxY only ever grows, and the
-// height is reassigned only when it exceeds the threshold). The 0.885 factor
-// maps raw coordinate bounds to reMarkable's export bounds (calibrated against
-// reference_sheets/). Shared with the re-render.ts reference tool so both paths
-// stay in sync.
-export async function extendPageHeightForContent(page: Page): Promise<void> {
-	const defaultHeight = page.height; // 1872 for standard pages
-	const threshold = defaultHeight * 1.05;
+// Strokes contribute their lowest point; typed text its lowest visible line
+// (see computeTextBlocksBottomRawY), so text below the drawings is never cut
+// off. Shared with the re-render.ts reference tool so both paths stay in sync.
+export const CONTENT_BOTTOM_MARGIN_PX = 56;
+
+export function extendPageHeightForContent(page: Page): void {
 	let maxY = 0;
 	for (const layer of page.layers) {
 		for (const stroke of layer.strokes) {
@@ -320,24 +339,42 @@ export async function extendPageHeightForContent(page: Page): Promise<void> {
 			}
 		}
 	}
-	// Typed text is positioned independently of strokes and can extend below
-	// them (or below the default height); fold its rendered bottom into maxY.
-	const textBottomRawY = await computeTextBlocksBottomRawY(page);
-	if (textBottomRawY > maxY) maxY = textBottomRawY;
-	const scaledHeight = maxY * 0.885;
-	if (scaledHeight > threshold) {
-		page.height = scaledHeight;
+	maxY = Math.max(maxY, computeTextBlocksBottomRawY(page));
+	if (maxY > page.height) {
+		page.height = Math.ceil(maxY + CONTENT_BOTTOM_MARGIN_PX);
 	}
 }
 
-function emptyPage(pageId: string): Page {
+// A page without a .rm file records no paper size. Give it the paper of the
+// nearest page before it that has one (else after it), so a blank page in a
+// Paper Pro notebook isn't drawn at the reMarkable 2 size. With no drawn page
+// at all, use the Paper Pro paper, which is what such pages rendered at before.
+export function matchBlankPagesToNeighbours(pages: Page[], blank: Set<number>): void {
+	for (const i of blank) {
+		let source: Page | undefined;
+		for (let j = i - 1; j >= 0 && !source; j--) if (!blank.has(j)) source = pages[j];
+		for (let j = i + 1; j < pages.length && !source; j++) if (!blank.has(j)) source = pages[j];
+		const width = source?.width ?? PAPER_PRO_WIDTH;
+		const height = source?.paperHeight ?? source?.height ?? PAPER_PRO_HEIGHT;
+		pages[i].width = width;
+		pages[i].height = height;
+		pages[i].paperHeight = height;
+	}
+}
+
+const PAPER_PRO_WIDTH = 1620;
+const PAPER_PRO_HEIGHT = 2160;
+
+function emptyPage(pageId: string, template: string | null = null): Page {
 	return {
 		pageId,
 		layers: [],
 		textSpans: [],
 		textBlocks: [],
-		width: 1404,
-		height: 1872,
+		width: DEFAULT_PAPER_WIDTH,
+		height: DEFAULT_PAPER_HEIGHT,
+		paperHeight: DEFAULT_PAPER_HEIGHT,
+		template,
 	};
 }
 
